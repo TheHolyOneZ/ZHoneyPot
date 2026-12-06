@@ -1,5 +1,3 @@
-
-
 export type TokenKind =
   | "aws_credentials"
   | "ssh_keypair"
@@ -30,6 +28,15 @@ export interface Token {
   updated_at: string;
   last_seen_at: string | null;
   last_triggered_at: string | null;
+  created_dirs: string[];
+}
+
+export interface RemovalSummary {
+  removed: string[];
+  files_deleted: number;
+  folders_deleted: number;
+  alerts_deleted: number;
+  failed: { id: string; reason: string }[];
 }
 
 export interface TokenSpec {
@@ -122,13 +129,46 @@ export interface DaemonStatus {
   running: boolean;
   watcher_count: number;
   uptime_secs: number;
+  inotify_max_watches: number | null;
 }
 
 export interface ChainVerifyResult {
   ok: boolean;
   tampered_at_seq: number | null;
+  length: number;
 }
 
+export interface AlertCounts {
+  unreviewed: number;
+  total: number;
+}
+
+export interface PathCheck {
+  path: string;
+  absolute: boolean;
+  exists: boolean;
+  tracked: boolean;
+  writable: boolean;
+}
+
+export interface TemplateDeployResult {
+  created: Token[];
+  skipped: { name: string; reason: string }[];
+}
+
+export interface WebhookTestResult {
+  ok: boolean;
+  detail: string;
+}
+
+export interface NetworkAuditEntry {
+  id: number;
+  at: string;
+  destination: string;
+  purpose: string;
+  success: boolean;
+  bytes_sent: number;
+}
 
 export interface AutoResponse {
   id: string;
@@ -176,7 +216,6 @@ export interface AutonomousSettings {
   anomaly_detection_enabled: boolean;
   scanner_paths: string[];
 }
-
 
 export interface TestResult {
   name: string;

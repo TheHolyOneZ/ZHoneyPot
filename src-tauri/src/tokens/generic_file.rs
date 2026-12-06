@@ -3,11 +3,9 @@ use crate::error::Result;
 use super::GeneratedContent;
 
 pub fn generate(spec: &TokenSpec) -> Result<GeneratedContent> {
-
     let content = if let Some(c) = spec.metadata.get("content").and_then(|v| v.as_str()) {
         c.to_string()
     } else {
-
         let name = spec.metadata.get("name").and_then(|v| v.as_str()).unwrap_or("config");
         format!(
             "# {name}\n\

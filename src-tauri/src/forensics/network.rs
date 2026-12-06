@@ -48,13 +48,10 @@ fn hex_to_addr(hex: &str) -> String {
     let port = u16::from_str_radix(port_hex, 16).unwrap_or(0);
 
     if addr_hex.len() == 8 {
-
-
         let n = u32::from_str_radix(addr_hex, 16).unwrap_or(0);
         let [a, b, c, d] = n.to_le_bytes();
         format!("{}.{}.{}.{}:{}", a, b, c, d, port)
     } else if addr_hex.len() == 32 {
-
         let mut groups = [0u8; 16];
         for (i, chunk) in addr_hex.as_bytes().chunks(8).enumerate() {
             if let Ok(word_hex) = std::str::from_utf8(chunk) {

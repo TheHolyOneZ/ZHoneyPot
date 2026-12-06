@@ -17,7 +17,6 @@ pub fn generate(spec: &TokenSpec) -> Result<GeneratedContent> {
     let registry = spec.metadata.get("registry")
         .and_then(|v| v.as_str()).unwrap_or("registry.company.internal:5000");
 
-
     let dh_token = rand_b64(44);
     let dh_auth = base64_encode(&format!("{username}:{dh_token}"));
     let private_token = rand_b64(32);

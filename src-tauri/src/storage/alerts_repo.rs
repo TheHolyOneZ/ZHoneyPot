@@ -58,7 +58,7 @@ pub async fn insert(pool: &SqlitePool, new: NewAlert) -> Result<Alert> {
         .forensics
         .as_ref()
         .and_then(|f| f.process.as_ref())
-        .map(|p| serde_json::to_string(p))
+        .map(serde_json::to_string)
         .transpose()?;
     let network_json = new
         .forensics
@@ -116,4 +116,13 @@ pub async fn acknowledge(pool: &SqlitePool, id: &str, note: Option<&str>) -> Res
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub async fn acknowledge_all(pool: &SqlitePool) -> Result<u64> {
+    let now = OffsetDateTime::now_utc();
+    let res = sqlx::query("UPDATE alerts SET acknowledged = 1, ack_at = ? WHERE acknowledged = 0")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
 }

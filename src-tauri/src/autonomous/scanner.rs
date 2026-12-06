@@ -1,5 +1,3 @@
-
-
 use crate::domain::autonomous::{ScanResult, ScanSuggestion};
 use crate::domain::token::{Severity, TokenKind, TokenSpec};
 use crate::storage::{tokens_repo, Db};
@@ -14,15 +12,18 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
     let mut suggestions = Vec::new();
     let mut scanned = 0u32;
 
-
     let aws_dir = home.join(".aws");
-    let aws_creds = aws_dir.join("credentials");
     scanned += 1;
-    if aws_dir.exists() && !existing_paths.contains(&aws_creds.display().to_string()) {
+    let aws_pick = if aws_dir.exists() {
+        pick(&existing_paths, &[aws_dir.join("credentials"), aws_dir.join("credentials.bak"), aws_dir.join("credentials.old")])
+    } else {
+        None
+    };
+    if let Some(aws_creds) = aws_pick {
         suggestions.push(ScanSuggestion {
             kind: TokenKind::AwsCredentials,
             suggested_path: aws_creds.display().to_string(),
-            reason: "~/.aws/ directory exists — add a fake credentials file".into(),
+            reason: "You use the AWS CLI. Malware that hunts for cloud keys looks here first.".into(),
             confidence: 0.95,
             spec: TokenSpec {
                 kind: TokenKind::AwsCredentials,
@@ -35,16 +36,14 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
         });
     }
 
-
     let ssh_dir = home.join(".ssh");
     scanned += 1;
     if ssh_dir.exists() {
-        let backup_key = ssh_dir.join("id_rsa_backup");
-        if !existing_paths.contains(&backup_key.display().to_string()) {
+        if let Some(backup_key) = pick(&existing_paths, &[ssh_dir.join("id_rsa_backup"), ssh_dir.join("id_ed25519.old")]) {
             suggestions.push(ScanSuggestion {
                 kind: TokenKind::SshKeypair,
                 suggested_path: backup_key.display().to_string(),
-                reason: "~/.ssh/ exists — a backup key is a realistic decoy".into(),
+                reason: "A spare key next to your real ones is what key stealers grab.".into(),
                 confidence: 0.9,
                 spec: TokenSpec {
                     kind: TokenKind::SshKeypair,
@@ -58,14 +57,18 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
         }
     }
 
-
-    let kube_config = home.join(".kube").join("config");
+    let kube_dir = home.join(".kube");
     scanned += 1;
-    if which_exists("kubectl") && !existing_paths.contains(&kube_config.display().to_string()) {
+    let kube_pick = if which_exists("kubectl") {
+        pick(&existing_paths, &[kube_dir.join("config"), kube_dir.join("config.bak"), kube_dir.join("config.old")])
+    } else {
+        None
+    };
+    if let Some(kube_config) = kube_pick {
         suggestions.push(ScanSuggestion {
             kind: TokenKind::KubeConfig,
             suggested_path: kube_config.display().to_string(),
-            reason: "`kubectl` is installed — fake kubeconfig is a high-value decoy".into(),
+            reason: "kubectl is installed. Cluster credentials are worth a lot to an attacker.".into(),
             confidence: 0.88,
             spec: TokenSpec {
                 kind: TokenKind::KubeConfig,
@@ -78,14 +81,18 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
         });
     }
 
-
-    let docker_config = home.join(".docker").join("config.json");
+    let docker_dir = home.join(".docker");
     scanned += 1;
-    if which_exists("docker") && !existing_paths.contains(&docker_config.display().to_string()) {
+    let docker_pick = if which_exists("docker") {
+        pick(&existing_paths, &[docker_dir.join("config.json"), docker_dir.join("config.json.bak")])
+    } else {
+        None
+    };
+    if let Some(docker_config) = docker_pick {
         suggestions.push(ScanSuggestion {
             kind: TokenKind::DockerConfig,
             suggested_path: docker_config.display().to_string(),
-            reason: "`docker` is installed — fake Docker config with registry creds".into(),
+            reason: "Docker is installed. Registry tokens let an attacker push images.".into(),
             confidence: 0.82,
             spec: TokenSpec {
                 kind: TokenKind::DockerConfig,
@@ -97,7 +104,6 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
             },
         });
     }
-
 
     let project_dirs = vec![
         home.join("projects"),
@@ -115,7 +121,7 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
                     let path = entry.path();
                     if path.is_dir() && path.join(".git").exists() {
                         let env_path = path.join(".env");
-                        if !existing_paths.contains(&env_path.display().to_string()) {
+                        if !env_path.exists() && !existing_paths.contains(&env_path.display().to_string()) {
                             let app_name = path
                                 .file_name()
                                 .and_then(|n| n.to_str())
@@ -124,7 +130,7 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
                             suggestions.push(ScanSuggestion {
                                 kind: TokenKind::Dotenv,
                                 suggested_path: env_path.display().to_string(),
-                                reason: format!("Git repo `{app_name}` found — .env is the most commonly leaked file"),
+                                reason: format!("{app_name} is a git repo without a .env. Secret scrapers check every project for one."),
                                 confidence: 0.85,
                                 spec: TokenSpec {
                                     kind: TokenKind::Dotenv,
@@ -142,7 +148,6 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
         }
     }
 
-
     for extra in extra_paths {
         let p = PathBuf::from(extra);
         scanned += 1;
@@ -155,15 +160,13 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
         }
     }
 
-
     let docs = home.join("Documents");
-    let pw_path = docs.join("passwords.txt");
     scanned += 1;
-    if !existing_paths.contains(&pw_path.display().to_string()) {
+    if let Some(pw_path) = pick(&existing_paths, &[docs.join("passwords.txt"), docs.join("passwords-old.txt")]) {
         suggestions.push(ScanSuggestion {
             kind: TokenKind::PasswordsTxt,
             suggested_path: pw_path.display().to_string(),
-            reason: "~/Documents/passwords.txt is a classic high-signal decoy".into(),
+            reason: "Nothing legitimate opens a password list. Any read is a strong signal.".into(),
             confidence: 0.75,
             spec: TokenSpec {
                 kind: TokenKind::PasswordsTxt,
@@ -176,7 +179,6 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
         });
     }
 
-
     suggestions.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
 
     let total_possible = suggestions.len() + existing.len();
@@ -187,6 +189,18 @@ pub async fn scan(db: &Db, extra_paths: &[String]) -> ScanResult {
     };
 
     ScanResult { suggestions, coverage_score, scanned_paths: scanned }
+}
+
+fn pick(existing: &std::collections::HashSet<String>, candidates: &[PathBuf]) -> Option<PathBuf> {
+    let free: Vec<PathBuf> = candidates
+        .iter()
+        .filter(|p| !existing.contains(&p.display().to_string()))
+        .cloned()
+        .collect();
+    if free.len() < candidates.len() {
+        return None;
+    }
+    crate::tokens::first_free(&free)
 }
 
 fn dirs_home() -> PathBuf {

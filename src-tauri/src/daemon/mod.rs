@@ -5,38 +5,39 @@ use crate::config::AppPaths;
 use crate::storage::{tokens_repo, Db};
 use crate::domain::token::TokenStatus;
 use std::path::Path;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::mpsc;
-use time::OffsetDateTime;
 
-pub async fn start(app: AppHandle, db: Db, paths: AppPaths) {
+pub async fn start<R: Runtime>(app: AppHandle<R>, db: Db, paths: AppPaths) {
     let (alert_tx, alert_rx) = mpsc::channel(256);
     let http = reqwest::Client::new();
 
-
     crate::alerts::dispatcher::spawn(alert_rx, db.clone(), app.clone(), paths.alert_jsonl.clone(), http);
+    app.manage(crate::watcher::AlertSender(alert_tx.clone()));
 
-
-    let (watch_reg_tx, watch_reg_rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
-    app.manage(crate::watcher::WatcherRegistrar(watch_reg_tx));
-
+    let (watch_cmd_tx, watch_cmd_rx) = std::sync::mpsc::channel::<crate::watcher::WatchCmd>();
+    app.manage(crate::watcher::WatcherRegistrar(watch_cmd_tx.clone()));
 
     let muter = crate::watcher::WatchMuter::default();
     app.manage(muter.clone());
 
-
-    let engine = crate::watcher::engine::WatcherEngine::new(db.clone(), alert_tx, watch_reg_rx, muter.clone());
+    let engine = crate::watcher::engine::WatcherEngine::new(
+        db.clone(),
+        alert_tx.clone(),
+        watch_cmd_rx,
+        watch_cmd_tx,
+        muter.clone(),
+    );
     tokio::spawn(engine.run());
 
-
     let db_integrity = db.clone();
+    let integrity_tx = alert_tx.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            integrity_tick(&db_integrity, &muter).await;
+            integrity_tick(&db_integrity, &muter, &integrity_tx).await;
         }
     });
-
 
     let db_heal = db.clone();
     tokio::spawn(async move {
@@ -49,14 +50,18 @@ pub async fn start(app: AppHandle, db: Db, paths: AppPaths) {
         }
     });
 
-
     check_inotify_limit(&app);
+    tray::refresh(&app, &db).await;
 
+    crate::commands::daemon::DAEMON_READY.store(true, std::sync::atomic::Ordering::Relaxed);
     tracing::info!("ZHoneyPot daemon started");
 }
 
-
-async fn integrity_tick(db: &Db, muter: &crate::watcher::WatchMuter) {
+pub async fn integrity_tick(
+    db: &Db,
+    muter: &crate::watcher::WatchMuter,
+    alert_tx: &mpsc::Sender<crate::domain::alert::Alert>,
+) {
     use crate::domain::alert::EventKind;
     use crate::storage::alerts_repo;
 
@@ -73,11 +78,13 @@ async fn integrity_tick(db: &Db, muter: &crate::watcher::WatchMuter) {
             continue;
         }
 
-
         if matches!(token.status, TokenStatus::Missing) {
             let _ = tokens_repo::set_status(db, &token.id, &TokenStatus::Active).await;
         }
 
+        if path.is_dir() {
+            continue;
+        }
 
         muter.mute(&token.path);
         if let Ok(content) = std::fs::read_to_string(path) {
@@ -101,32 +108,26 @@ async fn integrity_tick(db: &Db, muter: &crate::watcher::WatchMuter) {
                 if let Ok(alert) = alerts_repo::insert(db, new_alert).await {
                     let _ = crate::alerts::chain::append(db, &alert).await;
                     let _ = tokens_repo::touch_triggered(db, &token.id).await;
-
-                    let _ = sqlx::query("UPDATE tokens SET content_hash = ?, updated_at = ? WHERE id = ?")
-                        .bind(&current_hash)
-                        .bind(OffsetDateTime::now_utc())
-                        .bind(&token.id)
-                        .execute(db)
-                        .await;
+                    let _ = tokens_repo::set_content_hash(db, &token.id, &current_hash).await;
+                    let _ = alert_tx.send(alert).await;
                 }
             }
         }
     }
 }
 
-fn check_inotify_limit(_app: &AppHandle) {
+fn check_inotify_limit<R: Runtime>(_app: &AppHandle<R>) {
     if let Ok(content) = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches") {
         let limit: u64 = content.trim().parse().unwrap_or(0);
         if limit < 8192 {
             tracing::warn!(
                 "inotify max_user_watches is low ({limit}). Run: echo 65536 | sudo tee /proc/sys/fs/inotify/max_user_watches"
             );
-
         }
     }
 }
 
-async fn load_autonomous_settings(db: &Db) -> crate::domain::autonomous::AutonomousSettings {
+pub(crate) async fn load_autonomous_settings(db: &Db) -> crate::domain::autonomous::AutonomousSettings {
     let row: Option<(String,)> =
         sqlx::query_as("SELECT value FROM settings WHERE key = 'autonomous'")
             .fetch_optional(db)

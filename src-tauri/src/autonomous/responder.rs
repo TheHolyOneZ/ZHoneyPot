@@ -1,5 +1,3 @@
-
-
 use crate::domain::alert::Alert;
 use crate::domain::autonomous::AutoResponse;
 use crate::domain::token::Severity;
@@ -26,13 +24,11 @@ fn parse_rows(rows: Vec<(String, String, Option<String>, String, i64, i64, Optio
 const SELECT_RULES: &str =
     "SELECT id, name, token_filter, min_severity, lock_file, kill_process, run_script, enabled, created_at FROM auto_responses";
 
-
 pub async fn list_all_rules(db: &Db) -> Vec<AutoResponse> {
     let rows = sqlx::query_as(SELECT_RULES)
         .fetch_all(db).await.unwrap_or_default();
     parse_rows(rows)
 }
-
 
 pub async fn load_rules(db: &Db) -> Vec<AutoResponse> {
     let rows = sqlx::query_as(&format!("{SELECT_RULES} WHERE enabled = 1"))
@@ -72,7 +68,6 @@ pub async fn delete_rule(db: &Db, id: &str) -> crate::error::Result<()> {
     Ok(())
 }
 
-
 pub async fn execute(db: &Db, alert: &Alert, token_path: &str, pid: Option<u32>) {
     let rules = load_rules(db).await;
 
@@ -104,14 +99,12 @@ fn rule_matches(rule: &AutoResponse, alert: &Alert) -> bool {
         return false;
     }
 
-
     if let Some(ref filter) = rule.token_filter {
         let ids: Vec<&str> = filter.split(',').map(|s| s.trim()).collect();
         if !ids.contains(&alert.token_id.as_str()) {
             return false;
         }
     }
-
 
     severity_gte(&alert.severity, &rule.min_severity)
 }
@@ -147,7 +140,6 @@ fn lock_file(path: &str) {
 fn kill_process(pid: u32) {
     #[cfg(unix)]
     unsafe {
-
         let ret = libc::kill(pid as libc::pid_t, libc::SIGTERM);
         if ret == 0 {
             tracing::info!("Sent SIGTERM to PID {pid}");

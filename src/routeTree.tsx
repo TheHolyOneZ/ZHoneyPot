@@ -1,9 +1,6 @@
-import {
-  createRootRoute,
-  createRoute,
-} from "@tanstack/react-router";
+import { createRootRoute, createRoute } from "@tanstack/react-router";
 import { AppShell } from "./components/layout/AppShell";
-import { Dashboard } from "./pages/Dashboard";
+import { Overview } from "./pages/Overview";
 import { TokenCreator } from "./pages/TokenCreator";
 import { ActiveTokens } from "./pages/ActiveTokens";
 import { AlertInbox } from "./pages/AlertInbox";
@@ -13,80 +10,58 @@ import { Autonomous } from "./pages/Autonomous";
 import { Guide } from "./pages/Guide";
 import { SelfTest } from "./pages/SelfTest";
 import { About } from "./pages/About";
+import { NotFound } from "./pages/NotFound";
+import type { TokenKind } from "./lib/types";
+import { TOKEN_KINDS } from "./lib/tokenKinds";
 
-const rootRoute = createRootRoute({
-  component: AppShell,
-});
+const KINDS = new Set<string>(TOKEN_KINDS.map((k) => k.kind));
 
-const dashboardRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/",
-  component: Dashboard,
-});
+const rootRoute = createRootRoute({ component: AppShell, notFoundComponent: NotFound });
 
-const createTokenRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/create",
-  component: TokenCreator,
-});
+const route = <P extends string>(path: P, component: () => React.ReactNode) =>
+  createRoute({ getParentRoute: () => rootRoute, path, component });
 
-const tokensRoute = createRoute({
+export const tokensRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tokens",
   component: ActiveTokens,
+  validateSearch: (s: Record<string, unknown>): { focus?: string } =>
+    typeof s.focus === "string" ? { focus: s.focus } : {},
 });
 
-const alertsRoute = createRoute({
+export const createTokenRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/create",
+  component: TokenCreator,
+  validateSearch: (s: Record<string, unknown>): { kind?: TokenKind; path?: string } => ({
+    ...(typeof s.kind === "string" && KINDS.has(s.kind) ? { kind: s.kind as TokenKind } : {}),
+    ...(typeof s.path === "string" ? { path: s.path } : {}),
+  }),
+});
+
+export const alertsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/alerts",
   component: AlertInbox,
+  validateSearch: (s: Record<string, unknown>): { view?: "all" | "tests" } =>
+    s.view === "all" || s.view === "tests" ? { view: s.view } : {},
 });
 
-const alertDetailRoute = createRoute({
+export const alertDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/alerts/$id",
   component: AlertDetail,
 });
 
-const settingsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/settings",
-  component: Settings,
-});
-
-const autonomousRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/autonomous",
-  component: Autonomous,
-});
-
-const guideRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/guide",
-  component: Guide,
-});
-
-const selfTestRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/selftest",
-  component: SelfTest,
-});
-
-const aboutRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/about",
-  component: About,
-});
-
 export const routeTree = rootRoute.addChildren([
-  dashboardRoute,
+  route("/", Overview),
   createTokenRoute,
   tokensRoute,
   alertsRoute,
   alertDetailRoute,
-  settingsRoute,
-  autonomousRoute,
-  guideRoute,
-  selfTestRoute,
-  aboutRoute,
+  route("/settings", Settings),
+  route("/autonomous", Autonomous),
+  route("/guide", Guide),
+  route("/selftest", SelfTest),
+  route("/about", About),
 ]);

@@ -4,15 +4,14 @@ pub mod process;
 use crate::domain::alert::ForensicSnapshot;
 
 pub fn capture(pid_hint: Option<u32>) -> ForensicSnapshot {
-    let process = pid_hint.and_then(|pid| process::snapshot(pid));
+    let process = pid_hint.and_then(process::snapshot);
     let connections = network::snapshot();
     ForensicSnapshot { process, connections }
 }
 
-
 pub fn capture_for_path(path: &str) -> ForensicSnapshot {
     let pid = find_process_by_open_file(path);
-    let process = pid.and_then(|p| process::snapshot(p));
+    let process = pid.and_then(process::snapshot);
     let connections = network::snapshot();
     ForensicSnapshot { process, connections }
 }

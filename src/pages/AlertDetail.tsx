@@ -1,256 +1,392 @@
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, HelpCircle, Info, Network, Shield, Terminal } from "lucide-react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Braces, Check, ChevronDown, Copy, FileDown, FileText } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/Button";
+import { Callout, EmptyState, KV, Panel, Section, Skeleton } from "@/components/ui/Page";
+import { SeverityTag, Tag } from "@/components/ui/Tag";
+import { keys } from "@/hooks/queries";
 import { AlertsAPI } from "@/ipc/alerts";
 import { TokensAPI } from "@/ipc/tokens";
+import { ago, alertParts, EVENT_LABEL, judgeProcess, stamp, targetLabel, tildify } from "@/lib/format";
+import { compactV6, portName, scopeOf } from "@/lib/net";
+import { alertMarkdown, exportAlert } from "@/lib/report";
+import { Menu } from "@/components/ui/Menu";
+import { gsap, useGSAP } from "@/lib/motion";
 import { cn } from "@/lib/cn";
-import type { Severity } from "@/lib/types";
-
-const SEVERITY_COLOR: Record<Severity, string> = {
-  info: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300",
-  warn: "bg-yellow-100 text-yellow-800 dark:bg-yellow-950 dark:text-yellow-300",
-  critical: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300",
-};
-
-const KNOWN_INDEXERS: Record<string, string> = {
-  "tracker-miner": "GNOME Tracker (file indexer)",
-  "tracker-extract": "GNOME Tracker (metadata extractor)",
-  "nautilus": "Nautilus file manager",
-  "baloo": "KDE Baloo file indexer",
-  "dolphin": "Dolphin file manager",
-  "thunar": "Thunar file manager",
-  "nemo": "Nemo file manager",
-  "code": "VS Code",
-  "rsync": "rsync backup",
-  "cp": "cp command",
-  "find": "find command",
-};
-
-const KNOWN_PORTS: Record<number, string> = {
-  22: "SSH", 80: "HTTP", 443: "HTTPS", 3306: "MySQL", 5432: "PostgreSQL",
-  5228: "Google FCM", 6379: "Redis", 8080: "HTTP-alt", 27017: "MongoDB",
-};
-
-function classifyProcess(cmdline: string | null | undefined): { label: string; suspicious: boolean } {
-  if (!cmdline) return { label: "Unknown process", suspicious: false };
-  for (const [key, name] of Object.entries(KNOWN_INDEXERS)) {
-    if (cmdline.includes(key)) return { label: name, suspicious: false };
-  }
-  const exe = cmdline.split(" ")[0].split("/").pop() ?? cmdline;
-  return { label: exe, suspicious: true };
-}
-
-function annotatePort(addr: string): string {
-  const port = parseInt(addr.split(":").pop() ?? "0");
-  const name = KNOWN_PORTS[port];
-  return name ? `${addr} (${name})` : addr;
-}
+import type { Alert, ProcessInfo, Token } from "@/lib/types";
 
 export function AlertDetail() {
-  const { id } = useParams({ strict: false }) as { id: string };
-
-  const { data: alert, isLoading } = useQuery({
-    queryKey: ["alert", id],
-    queryFn: () => AlertsAPI.get(id),
-    enabled: !!id,
-  });
-
+  const { id } = useParams({ from: "/alerts/$id" });
+  const qc = useQueryClient();
+  const { data: alert, isLoading, error } = useQuery({ queryKey: keys.alert(id), queryFn: () => AlertsAPI.get(id) });
   const { data: token } = useQuery({
     queryKey: ["token", alert?.token_id],
     queryFn: () => TokensAPI.get(alert!.token_id),
     enabled: !!alert?.token_id,
+    retry: false,
   });
 
-  if (isLoading) return <div className="p-6 text-[hsl(var(--muted-foreground))]">Loading…</div>;
-  if (!alert) return <div className="p-6 text-red-500">Alert not found.</div>;
+  if (isLoading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-12 w-[32rem]" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    );
+  }
 
-  const proc = alert.process_info;
-  const { label: processLabel, suspicious } = classifyProcess(proc?.cmdline);
-  const hasProcess = !!proc;
+  if (!alert) {
+    return (
+      <EmptyState
+        title="This alert doesn't exist"
+        action={
+          <Link to="/alerts">
+            <Button variant="secondary">Back to alerts</Button>
+          </Link>
+        }
+      >
+        {error ? error.message : "It may have been removed together with its token."}
+      </EmptyState>
+    );
+  }
 
-  const isLoopback = (addr: string) =>
-    addr.startsWith("127.") || addr.startsWith("0.0.0.0") ||
-    addr.startsWith("[0:0:0:0:0:0:0:") || addr.startsWith("[::") || addr === "0.0.0.0:0";
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: keys.alert(id) });
+    qc.invalidateQueries({ queryKey: keys.alertsAll });
+    qc.invalidateQueries({ queryKey: keys.counts });
+  };
 
-  const isPrivate = (addr: string) =>
-    addr.startsWith("192.168.") || addr.startsWith("10.") || addr.startsWith("172.");
+  return <Detail alert={alert} token={token ?? null} onChanged={refresh} />;
+}
 
+function Detail({ alert, token, onChanged }: { alert: Alert; token: Token | null; onChanged: () => void }) {
+  const p = alert.process_info;
+  const verdict = judgeProcess(p);
+  const name = targetLabel(alert, token);
+  const { actor, rest } = alertParts(alert, name);
+  const [exporting, setExporting] = useState<"md" | "json" | null>(null);
 
-  const externalConns = alert.network_info.filter(
-    (c) => c.state === "ESTABLISHED" && !isLoopback(c.remote_addr) && !isPrivate(c.remote_addr)
-  );
-
-
-  const displayConns = alert.network_info.filter(c =>
-    c.state === "ESTABLISHED" && !(isLoopback(c.local_addr) && isLoopback(c.remote_addr))
-  );
+  const doExport = async (format: "md" | "json") => {
+    setExporting(format);
+    try {
+      const path = await exportAlert(alert, token, format);
+      if (path) toast.success("Alert exported", { description: tildify(path) });
+    } catch (e) {
+      toast.error("Export failed", { description: String(e) });
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
-    <div className="space-y-5 max-w-3xl">
-
-      <div className="flex items-center gap-3">
-        <Link to="/alerts" className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]">
-          <ArrowLeft className="h-5 w-5" />
+    <div className="space-y-9">
+      <div>
+        <Link to="/alerts" className="inline-flex items-center gap-1.5 text-ui text-ink-2 hover:text-ink">
+          <ArrowLeft className="h-4 w-4" strokeWidth={1.75} /> All alerts
         </Link>
-        <h1 className="text-xl font-bold">Alert Detail</h1>
-        {alert.is_test && (
-          <span className="rounded-full bg-purple-100 dark:bg-purple-900 px-2 py-0.5 text-xs font-medium text-purple-700 dark:text-purple-200">
-            TEST
-          </span>
-        )}
-        <span className={cn("ml-auto rounded px-2 py-0.5 text-xs font-semibold", SEVERITY_COLOR[alert.severity])}>
-          {alert.severity.toUpperCase()}
-        </span>
-      </div>
-
-
-      <div className={cn(
-        "rounded-lg border p-4 space-y-1",
-        suspicious && hasProcess
-          ? "border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950/30"
-          : hasProcess
-            ? "border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-950/30"
-            : "border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.5)]"
-      )}>
-        <p className="text-xs font-semibold uppercase tracking-wide text-[hsl(var(--muted-foreground))]">What triggered this</p>
-        <div className="flex items-center gap-2 text-sm font-medium">
-          {suspicious && hasProcess
-            ? <Shield className="h-4 w-4 text-red-500 shrink-0" />
-            : hasProcess
-              ? <Info className="h-4 w-4 text-blue-500 shrink-0" />
-              : <HelpCircle className="h-4 w-4 text-[hsl(var(--muted-foreground))] shrink-0" />
-          }
-          <span>
-            {hasProcess
-              ? <><strong>{processLabel}</strong> performed a <strong>{alert.event_kind.toUpperCase()}</strong> on{token ? <> <strong>{token.display_name ?? token.kind.replace(/_/g, " ")}</strong></> : " the honeyfile"}</>
-              : <>Process ended before it could be captured — <strong>{alert.event_kind.toUpperCase()}</strong> on{token ? <> <strong>{token.display_name ?? token.kind.replace(/_/g, " ")}</strong></> : " the honeyfile"}</>
-            }
-          </span>
-        </div>
-        {token && (
-          <p className="text-xs font-mono text-[hsl(var(--muted-foreground))] pl-6">{token.path}</p>
-        )}
-        {!token && alert.token_id && (
-          <p className="text-xs font-mono text-[hsl(var(--muted-foreground))] pl-6">token {alert.token_id}</p>
-        )}
-        {hasProcess && !suspicious && (
-          <p className="text-xs text-blue-600 dark:text-blue-400 pl-6">This is a known system process — likely a false positive from file indexing.</p>
-        )}
-        {hasProcess && suspicious && (
-          <p className="text-xs text-red-600 dark:text-red-400 pl-6">This process is not a known indexer. Investigate the forensics below.</p>
-        )}
-        {!hasProcess && (
-          <p className="text-xs text-[hsl(var(--muted-foreground))] pl-6">The process exited before /proc could be scanned. This happens with short-lived scripts.</p>
-        )}
-      </div>
-
-
-      <div className="rounded-lg border p-4 space-y-2 text-sm">
-        <Row label="Triggered" value={new Date(alert.triggered_at).toLocaleString()} />
-        <Row label="Event" value={alert.event_kind.toUpperCase()} />
-        <Row label="Token" value={token ? (token.display_name || token.kind.replace(/_/g, " ")) : alert.token_id} />
-        {token && <Row label="Path" value={token.path} mono />}
-        {alert.acknowledged && <Row label="Acknowledged" value={alert.ack_at ? new Date(alert.ack_at).toLocaleString() : "Yes"} />}
-        {alert.note && <Row label="Note" value={alert.note} />}
-        <Row label="Alert ID" value={alert.id} mono />
-      </div>
-
-
-      <section className="rounded-lg border overflow-hidden">
-        <div className="flex items-center gap-2 px-4 py-3 bg-[hsl(var(--muted))] border-b">
-          <Terminal className="h-4 w-4" />
-          <span className="font-semibold text-sm">Process Forensics</span>
-          {!hasProcess && <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">not captured</span>}
-        </div>
-        {hasProcess ? (
-          <div className="p-4 space-y-1.5 text-sm">
-            {proc!.pid != null && <Row label="PID" value={proc!.pid.toString()} />}
-            {proc!.ppid != null && <Row label="Parent PID" value={proc!.ppid.toString()} />}
-            {proc!.username && <Row label="User" value={`${proc!.username}${proc!.uid != null ? ` (uid ${proc!.uid})` : ""}`} />}
-            {proc!.cmdline && <Row label="Command" value={proc!.cmdline} mono />}
-            {proc!.exe && <Row label="Executable" value={proc!.exe} mono />}
-            {proc!.exe_sha256 && <Row label="SHA-256" value={proc!.exe_sha256} mono />}
-            {proc!.cwd && <Row label="CWD" value={proc!.cwd} mono />}
-            {proc!.parent_chain.length > 0 && (
-              <div className="flex gap-2 pt-1">
-                <span className="w-28 shrink-0 text-[hsl(var(--muted-foreground))]">Parent chain</span>
-                <span className="font-mono text-xs break-all">{proc!.parent_chain.join(" → ")}</span>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="px-4 py-6 text-sm text-[hsl(var(--muted-foreground))] text-center">
-            The offending process exited before forensics could be captured.<br />
-            <span className="text-xs">Try enabling Auto-Response → Kill Process to slow it down next time.</span>
-          </div>
-        )}
-      </section>
-
-
-      {alert.network_info.length > 0 && (
-        <section className="rounded-lg border overflow-hidden">
-          <div className="flex items-center gap-2 px-4 py-3 bg-[hsl(var(--muted))] border-b">
-            <Network className="h-4 w-4" />
-            <span className="font-semibold text-sm">Network Snapshot</span>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">(ESTABLISHED only · loopback filtered)</span>
-            {externalConns.length > 0 && (
-              <span className="ml-auto text-xs font-medium text-amber-600 dark:text-amber-400">
-                {externalConns.length} external
-              </span>
-            )}
-          </div>
-          {displayConns.length === 0 ? (
-            <p className="px-4 py-4 text-sm text-[hsl(var(--muted-foreground))]">No external connections at trigger time.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b bg-[hsl(var(--muted)/0.5)] text-[hsl(var(--muted-foreground))]">
-                    <th className="text-left px-4 py-2">Proto</th>
-                    <th className="text-left px-4 py-2">Local</th>
-                    <th className="text-left px-4 py-2">Remote</th>
-                    <th className="text-left px-4 py-2">State</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {displayConns.map((c, i) => {
-                    const ext = !isLoopback(c.remote_addr) && !isPrivate(c.remote_addr);
-                    return (
-                      <tr key={i} className={cn("border-b last:border-0", ext && "bg-amber-50 dark:bg-amber-950/20")}>
-                        <td className="px-4 py-1.5 font-mono">{c.protocol}</td>
-                        <td className="px-4 py-1.5 font-mono text-[hsl(var(--muted-foreground))]">{annotatePort(c.local_addr)}</td>
-                        <td className={cn("px-4 py-1.5 font-mono", ext && "font-semibold text-amber-700 dark:text-amber-400")}>{annotatePort(c.remote_addr)}</td>
-                        <td className="px-4 py-1.5 text-[hsl(var(--muted-foreground))]">{c.state}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        <div className="mt-4 flex items-end justify-between gap-8">
+          <div className="min-w-0">
+            <h1 className="heading text-[44px] font-[800]">
+              {actor && <span className="font-mono text-[0.62em] font-semibold tracking-tight">{actor} </span>}
+              {rest}
+            </h1>
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-ui text-ink-2">
+              {alert.is_test ? <Tag>Test</Tag> : <SeverityTag severity={alert.severity} />}
+              <Tag>{EVENT_LABEL[alert.event_kind]}</Tag>
+              <span className="ml-1">{stamp(alert.triggered_at)}</span>
+              <span className="text-ink-3">({ago(alert.triggered_at)})</span>
             </div>
+            {token && <p className="mt-1.5 font-mono text-[12px] text-ink-3">{tildify(token.path)}</p>}
+          </div>
+          <div className="flex shrink-0 gap-2 pb-1">
+            <Menu
+              items={[
+                { key: "md", label: "Markdown report", hint: "Readable summary for notes or a ticket", icon: <FileText className="h-3.5 w-3.5" />, onSelect: () => doExport("md") },
+                { key: "json", label: "JSON", hint: "Everything captured, machine readable", icon: <Braces className="h-3.5 w-3.5" />, onSelect: () => doExport("json") },
+                {
+                  key: "copy",
+                  label: "Copy as Markdown",
+                  icon: <Copy className="h-3.5 w-3.5" />,
+                  onSelect: () =>
+                    navigator.clipboard.writeText(alertMarkdown(alert, token)).then(
+                      () => toast.success("Report copied"),
+                      () => toast.error("Couldn't reach the clipboard"),
+                    ),
+                },
+              ]}
+              trigger={(p) => (
+                <Button {...p} variant="secondary" busy={exporting !== null} icon={<FileDown className="h-4 w-4" strokeWidth={1.75} />}>
+                  Export
+                  <ChevronDown className="h-3.5 w-3.5 text-ink-3" strokeWidth={2} />
+                </Button>
+              )}
+            />
+          </div>
+        </div>
+      </div>
+
+      <Verdict alert={alert} verdict={verdict} />
+
+      <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)] gap-10">
+        <Section title="Process">
+          {p ? <ProcessFacts p={p} /> : (
+            <p className="rounded-md border border-dashed border-line-strong px-5 py-5 text-ui text-ink-2">
+              Not captured. The process opened the file and exited before ZHoneyPot could read <code>/proc</code>. Short-lived scripts
+              often do this. A kill-process auto-response rule can stop the next one in its tracks.
+            </p>
           )}
-          <p className="px-4 py-2 text-xs text-[hsl(var(--muted-foreground))] border-t">
-            This is a system-wide snapshot — all connections your machine had open at trigger time, not just the offending process.
-          </p>
-        </section>
-      )}
+        </Section>
+        <div className="space-y-10">
+          {p && (p.parent_chain.length > 0 || p.pid != null) && (
+            <Section title="Lineage">
+              <Lineage p={p} suspicious={!verdict?.benign && !alert.is_test} />
+            </Section>
+          )}
+          <Review alert={alert} onChanged={onChanged} />
+        </div>
+      </div>
+
+      <Network alert={alert} />
 
       {alert.raw_event != null && (
-        <section className="rounded-lg border p-4">
-          <h2 className="mb-2 font-semibold text-sm">Raw Event Data</h2>
-          <pre className="overflow-x-auto rounded bg-[hsl(var(--muted))] p-3 text-xs font-mono">
+        <details className="group">
+          <summary className="heading cursor-pointer list-none text-[22px] marker:hidden">
+            <span className="inline-block transition-transform group-open:rotate-90">›</span> Raw event
+          </summary>
+          <pre className="mt-3 overflow-x-auto rounded-md bg-sunken p-4 font-mono text-[11.5px] leading-relaxed text-ink-2">
             {JSON.stringify(alert.raw_event, null, 2)}
           </pre>
-        </section>
+        </details>
       )}
+
+      <dl className="grid grid-cols-2 gap-x-10 border-t border-line pt-4">
+        <KV label="Alert ID" mono>{alert.id}</KV>
+        <KV label="Token ID" mono>{alert.token_id}</KV>
+      </dl>
     </div>
   );
 }
 
-function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function Verdict({ alert, verdict }: { alert: Alert; verdict: ReturnType<typeof judgeProcess> }) {
+  if (alert.is_test) {
+    return (
+      <Callout tone="info" title="This was a test.">
+        Someone pressed Test on the Tokens page. Nothing actually opened the file.
+      </Callout>
+    );
+  }
+  if (!verdict) {
+    return (
+      <Callout tone="warn" title="The process got away before it could be identified.">
+        Treat it as suspicious until you can explain it. Check what was running at {stamp(alert.triggered_at)}, and look at the network
+        snapshot below for unexpected outbound connections.
+      </Callout>
+    );
+  }
+  if (verdict.benign) {
+    return (
+      <Callout tone="info" title={`This looks like ${verdict.benign}.`}>
+        Indexers and file managers read new files to build search results and thumbnails. If the lineage below starts at your desktop
+        session and nothing else looks odd, mark it reviewed. To stop it, exclude the token's folder from indexing.
+      </Callout>
+    );
+  }
   return (
-    <div className="flex gap-2">
-      <span className="w-28 shrink-0 text-[hsl(var(--muted-foreground))]">{label}</span>
-      <span className={mono ? "font-mono text-xs break-all" : ""}>{value}</span>
-    </div>
+    <Callout tone="danger" title={`${verdict.name} is not a program that should open this file.`}>
+      Check the command line and lineage below. A shell, script interpreter or unfamiliar binary reading credentials is how theft
+      usually looks. If you don't recognise it, assume the machine is compromised.
+    </Callout>
+  );
+}
+
+function CopyValue({ value }: { value: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <span className="group flex items-start gap-2">
+      <span className="min-w-0 flex-1 break-all">{value}</span>
+      <button
+        type="button"
+        aria-label="Copy"
+        className="mt-px shrink-0 text-ink-3 opacity-0 transition-opacity hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+        onClick={() =>
+          navigator.clipboard.writeText(value).then(() => {
+            setDone(true);
+            setTimeout(() => setDone(false), 1200);
+          })
+        }
+      >
+        {done ? <Check className="h-3.5 w-3.5 text-circuit-text" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
+    </span>
+  );
+}
+
+function ProcessFacts({ p }: { p: ProcessInfo }) {
+  return (
+    <Panel className="px-4 py-1.5">
+      <dl className="divide-y divide-line">
+        {p.exe && <KV label="Program" mono><span data-copy={p.exe} data-copy-label="path"><CopyValue value={p.exe} /></span></KV>}
+        {p.cmdline && <KV label="Command" mono><CopyValue value={p.cmdline} /></KV>}
+        <KV label="PID">
+          <span className="tabular-nums">{p.pid ?? "?"}</span>
+          {p.ppid != null && <span className="ml-3 text-ink-3">parent {p.ppid}</span>}
+        </KV>
+        {(p.username || p.uid != null) && (
+          <KV label="User">
+            {p.username ?? "?"}
+            {p.uid != null && <span className="ml-2 text-ink-3">uid {p.uid}</span>}
+          </KV>
+        )}
+        {p.cwd && <KV label="Working dir" mono><CopyValue value={p.cwd} /></KV>}
+        {p.exe_sha256 && <KV label="SHA-256" mono><span data-copy={p.exe_sha256} data-copy-label="hash"><CopyValue value={p.exe_sha256} /></span></KV>}
+      </dl>
+    </Panel>
+  );
+}
+
+function Lineage({ p, suspicious }: { p: ProcessInfo; suspicious: boolean }) {
+  const scope = useRef<HTMLOListElement>(null);
+  const parents = [...p.parent_chain].reverse().map((s) => {
+    const m = s.match(/^(.*)\((\d+)\)$/);
+    return m ? { name: m[1], pid: m[2] } : { name: s, pid: "" };
+  });
+  const self = { name: p.exe?.split("/").pop() ?? p.cmdline?.split(/\s+/)[0]?.split("/").pop() ?? "process", pid: String(p.pid ?? "") };
+  const nodes = [...parents, self];
+
+  useGSAP(
+    () => {
+      const line = scope.current?.querySelector("path");
+      const dots = scope.current?.querySelectorAll("[data-dot]");
+      const labels = scope.current?.querySelectorAll("[data-label]");
+      if (!line || !dots || !labels) return;
+      gsap
+        .timeline({ delay: 0.15 })
+        .fromTo(line, { drawSVG: "0% 0%" }, { drawSVG: "0% 100%", duration: 0.12 * nodes.length + 0.3, ease: "power1.inOut" })
+        .from(dots, { scale: 0, transformOrigin: "50% 50%", duration: 0.35, ease: "back.out(3)", stagger: 0.12 }, 0)
+        .from(labels, { autoAlpha: 0, x: -6, duration: 0.3, stagger: 0.12 }, 0.05);
+    },
+    { scope, dependencies: [nodes.length] },
+  );
+
+  const ROW = 34;
+  return (
+    <ol ref={scope} className="relative" style={{ height: nodes.length * ROW }}>
+      <svg className="absolute left-0 top-0" width={14} height={nodes.length * ROW} aria-hidden>
+        <path d={`M7 ${ROW / 2} V ${(nodes.length - 1) * ROW + ROW / 2}`} stroke="var(--line-strong)" strokeWidth={1.5} fill="none" />
+      </svg>
+      {nodes.map((n, i) => {
+        const last = i === nodes.length - 1;
+        return (
+          <li key={`${n.pid}-${i}`} className="absolute left-0 right-0 flex items-center gap-3" style={{ top: i * ROW, height: ROW }}>
+            <span
+              data-dot
+              className={cn(
+                "relative z-10 ml-[3px] h-2 w-2 shrink-0 rounded-full",
+                last ? (suspicious ? "bg-sting ring-4 ring-sting-wash" : "bg-steel ring-4 ring-steel-wash") : "bg-ink-3",
+              )}
+            />
+            <span data-label className="flex min-w-0 items-baseline gap-2">
+              <span className={cn("truncate font-mono text-[12px]", last ? "font-semibold text-ink" : "text-ink-2")}>{n.name}</span>
+              {n.pid && <span className="text-[11.5px] tabular-nums text-ink-3">{n.pid}</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function Review({ alert, onChanged }: { alert: Alert; onChanged: () => void }) {
+  const [note, setNote] = useState("");
+  const ack = useMutation({
+    mutationFn: () => AlertsAPI.acknowledge(alert.id, note.trim() || undefined),
+    onSuccess: () => {
+      onChanged();
+      toast.success("Marked reviewed");
+    },
+    onError: (e: Error) => toast.error("Couldn't save the review", { description: e.message }),
+  });
+
+  if (alert.acknowledged) {
+    return (
+      <Section title="Review">
+        <p className="text-ui text-ink-2">
+          Reviewed {alert.ack_at ? ago(alert.ack_at) : ""}.
+        </p>
+        {alert.note && <p className="mt-2 whitespace-pre-wrap rounded-md bg-raised px-3 py-2 text-ui text-ink">{alert.note}</p>}
+      </Section>
+    );
+  }
+
+  if (alert.is_test) return null;
+
+  return (
+    <Section title="Review">
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        rows={3}
+        placeholder="What was it? A note helps when you look back later."
+        className="field resize-none"
+      />
+      <Button className="mt-2" variant="primary" busy={ack.isPending} onClick={() => ack.mutate()} icon={<Check className="h-4 w-4" strokeWidth={2.25} />}>
+        Mark reviewed
+      </Button>
+    </Section>
+  );
+}
+
+function Network({ alert }: { alert: Alert }) {
+  const conns = alert.network_info.filter(
+    (c) => c.state === "ESTABLISHED" && !(scopeOf(c.local_addr) === "loopback" && scopeOf(c.remote_addr) === "loopback"),
+  );
+  const external = conns.filter((c) => scopeOf(c.remote_addr) === "public");
+  if (alert.network_info.length === 0) return null;
+
+  return (
+    <Section
+      title="Network at that moment"
+      aside={external.length > 0 ? <span className="font-medium text-honey-text">{external.length} to the internet</span> : undefined}
+    >
+      <p className="mb-3 max-w-[72ch] text-[12.5px] text-ink-2">
+        Every established connection on the machine when the alert fired, not only the offending process. Look for connections that
+        appeared around the time of the alert.
+      </p>
+      {conns.length === 0 ? (
+        <p className="text-ui text-ink-3">No established connections outside loopback.</p>
+      ) : (
+        <table className="hairline-table w-full text-ui">
+          <thead>
+            <tr className="border-b border-line">
+              <th className="w-20 py-2">Proto</th>
+              <th className="py-2">Local</th>
+              <th className="py-2">Remote</th>
+              <th className="w-28 py-2">Scope</th>
+            </tr>
+          </thead>
+          <tbody>
+            {conns.map((c, i) => {
+              const scope = scopeOf(c.remote_addr);
+              const pub = scope === "public";
+              const pn = portName(c.remote_addr);
+              return (
+                <tr key={i} className="border-b border-line last:border-0">
+                  <td className="py-2 font-mono text-[11.5px] text-ink-3">{c.protocol}</td>
+                  <td className="py-2 font-mono text-[11.5px] text-ink-2">{compactV6(c.local_addr)}</td>
+                  <td className={cn("py-2 font-mono text-[11.5px]", pub ? "font-semibold text-honey-text" : "text-ink-2")}>
+                    {compactV6(c.remote_addr)}
+                    {pn && <span className="ml-2 font-sans text-[11.5px] font-normal text-ink-3">{pn}</span>}
+                  </td>
+                  <td className="py-2 text-[12px] text-ink-3">{pub ? "internet" : scope === "private" ? "local network" : scope}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </Section>
   );
 }

@@ -2,15 +2,25 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "description": "Main window permissions for ZHoneyPot",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-hide",
     "opener:default",
     "opener:allow-open-path",
     "opener:allow-reveal-item-in-dir",
     "dialog:default",
     "notification:default",
     "fs:default",
+    "fs:allow-write-text-file",
     "os:default"
   ]
 }

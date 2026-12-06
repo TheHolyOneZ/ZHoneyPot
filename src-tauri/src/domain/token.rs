@@ -95,6 +95,8 @@ pub struct Token {
     #[ts(type = "string | null")]
     #[serde(with = "rfc3339::option")]
     pub last_triggered_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub created_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -126,6 +128,7 @@ impl Token {
             updated_at: now,
             last_seen_at: None,
             last_triggered_at: None,
+            created_dirs: Vec::new(),
         }
     }
 }

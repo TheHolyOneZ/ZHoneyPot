@@ -1,521 +1,594 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Bot,
-  Plus,
-  RefreshCw,
-  Shield,
-  Trash2,
-  Zap,
-} from "lucide-react";
+import { Plus, RotateCcw, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/Button";
+import { Field } from "@/components/ui/Field";
+import { Callout, EmptyState, PageHeader, Panel, Section, Skeleton } from "@/components/ui/Page";
+import { Segmented } from "@/components/ui/Segmented";
+import { Select } from "@/components/ui/Select";
+import { Checkbox } from "@/components/ui/Checkbox";
+import { NumberStepper } from "@/components/ui/NumberStepper";
+import { Tooltip } from "@/components/ui/Tooltip";
+import { Switch } from "@/components/ui/Switch";
+import { SeverityTag, Tag } from "@/components/ui/Tag";
+import { keys, useTokens } from "@/hooks/queries";
+import { exitRow, useFlipList } from "@/hooks/useFlipList";
 import { AutonomousAPI } from "@/ipc/autonomous";
 import { TokensAPI } from "@/ipc/tokens";
-import { TOKENS_KEY } from "@/hooks/useTokens";
-import { Select } from "@/components/ui/Select";
+import { gsap, useGSAP } from "@/lib/motion";
+import { kindDef, tokenName } from "@/lib/tokenKinds";
+import { plural, tildify } from "@/lib/format";
 import { cn } from "@/lib/cn";
-import type { AutoResponse } from "@/lib/types";
+import type { AutoResponse, AutonomousSettings, ScanSuggestion, Severity } from "@/lib/types";
+
+type Tab = "scan" | "heal" | "respond" | "anomaly";
+const SETTINGS_KEY = ["autonomous-settings"] as const;
+
+function useAutonomousSettings() {
+  const qc = useQueryClient();
+  const query = useQuery({ queryKey: SETTINGS_KEY, queryFn: AutonomousAPI.getSettings });
+  const save = useMutation({
+    mutationFn: AutonomousAPI.setSettings,
+    onMutate: (next: AutonomousSettings) => {
+      const prev = qc.getQueryData<AutonomousSettings>(SETTINGS_KEY);
+      qc.setQueryData(SETTINGS_KEY, next);
+      return { prev };
+    },
+    onError: (e: Error, _n, ctx) => {
+      if (ctx?.prev) qc.setQueryData(SETTINGS_KEY, ctx.prev);
+      toast.error("Setting not saved", { description: e.message });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: SETTINGS_KEY }),
+  });
+  return { settings: query.data, save: (patch: Partial<AutonomousSettings>) => query.data && save.mutate({ ...query.data, ...patch }) };
+}
 
 export function Autonomous() {
-  const [activeTab, setActiveTab] = useState<"scan" | "heal" | "response" | "anomaly">("scan");
+  const [tab, setTab] = useState<Tab>("scan");
+  const panel = useRef<HTMLDivElement>(null);
+
+  useGSAP(
+    () => {
+      if (panel.current) gsap.fromTo(panel.current, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: 0.3, clearProps: "transform" });
+    },
+    { dependencies: [tab] },
+  );
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-3">
-        <Bot className="h-6 w-6 text-[hsl(var(--primary))]" />
-        <h1 className="text-2xl font-bold">Autonomous</h1>
-        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700">
-          Self-managing
-        </span>
+    <div>
+      <PageHeader
+        title="Autonomous"
+        lede="Let ZHoneyPot find gaps, put deleted tokens back, react to alerts and notice access at odd hours."
+      />
+      <Segmented<Tab>
+        label="Autonomous features"
+        value={tab}
+        onChange={setTab}
+        className="mb-8"
+        options={[
+          { value: "scan", label: "Find gaps" },
+          { value: "heal", label: "Self-healing" },
+          { value: "respond", label: "Auto-response" },
+          { value: "anomaly", label: "Unusual hours" },
+        ]}
+      />
+      <div ref={panel}>
+        {tab === "scan" && <ScannerTab />}
+        {tab === "heal" && <HealTab />}
+        {tab === "respond" && <ResponseTab />}
+        {tab === "anomaly" && <AnomalyTab />}
       </div>
-
-      <p className="text-sm text-[hsl(var(--muted-foreground))]">
-        ZHoneyPot watches itself, heals broken tokens, detects anomalies, and responds automatically.
-      </p>
-
-
-      <div className="flex gap-1 border-b">
-        {(["scan", "heal", "response", "anomaly"] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={cn(
-              "px-4 py-2 text-sm font-medium capitalize border-b-2 -mb-px transition-colors",
-              activeTab === tab
-                ? "border-[hsl(var(--primary))] text-[hsl(var(--primary))]"
-                : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-            )}
-          >
-            {tab === "scan" ? "Smart Scanner" :
-             tab === "heal" ? "Self-Healing" :
-             tab === "response" ? "Auto-Response" : "Anomaly Detection"}
-          </button>
-        ))}
-      </div>
-
-      {activeTab === "scan" && <ScannerTab />}
-      {activeTab === "heal" && <HealTab />}
-      {activeTab === "response" && <ResponseTab />}
-      {activeTab === "anomaly" && <AnomalyTab />}
     </div>
   );
 }
-
 
 function ScannerTab() {
   const qc = useQueryClient();
-  const { data: scan, isLoading, refetch } = useQuery({
+  const navigate = useNavigate();
+  const list = useRef<HTMLUListElement>(null);
+  const meter = useRef<HTMLSpanElement>(null);
+  const [deploying, setDeploying] = useState<string | null>(null);
+  const { data: scan, isFetching, refetch } = useQuery({
     queryKey: ["autonomous-scan"],
     queryFn: () => AutonomousAPI.scan(),
-    staleTime: Infinity,
+    staleTime: 60_000,
   });
 
-  const deployMutation = useMutation({
-    mutationFn: (spec: NonNullable<typeof scan>["suggestions"][number]["spec"]) =>
-      TokensAPI.create(spec),
-    onSuccess: () => qc.invalidateQueries({ queryKey: TOKENS_KEY }),
+  useFlipList(list, (scan?.suggestions ?? []).map((s) => s.suggested_path).join(","));
+
+  useGSAP(
+    () => {
+      if (!meter.current || !scan) return;
+      gsap.fromTo(meter.current, { scaleX: 0 }, { scaleX: scan.coverage_score, duration: 0.9, ease: "settle", delay: 0.1 });
+    },
+    { dependencies: [scan?.coverage_score] },
+  );
+
+  const deploy = useMutation({
+    mutationFn: (s: ScanSuggestion) => TokensAPI.create(s.spec),
+    onMutate: (s) => setDeploying(s.suggested_path),
+    onSettled: () => setDeploying(null),
+    onSuccess: async (token, s) => {
+      await exitRow(list.current?.querySelector(`[data-flip-id="${CSS.escape(s.suggested_path)}"]`));
+      qc.invalidateQueries({ queryKey: keys.tokens });
+      await refetch();
+      toast.success(`${tokenName(token)} is armed`, { description: tildify(token.path) });
+    },
+    onError: (e: Error) => toast.error("Couldn't deploy", { description: e.message }),
   });
+
+  const pct = scan ? Math.round(scan.coverage_score * 100) : 0;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-sm text-[hsl(var(--muted-foreground))]">
-            Scans your filesystem for tools and directories, then suggests high-value honeypot tokens you're missing.
+    <div className="space-y-8">
+      <div className="flex items-end justify-between gap-8">
+        <div className="min-w-0 flex-1">
+          <p className="max-w-[64ch] text-ui text-ink-2">
+            Looks at which tools you use (the AWS CLI, kubectl, Docker, git projects) and suggests decoys that would fit in. It only
+            suggests paths that are free, so nothing you own is overwritten.
           </p>
           {scan && (
-            <p className="mt-1 text-sm">
-              Coverage:{" "}
-              <span className={cn("font-semibold", scan.coverage_score > 0.7 ? "text-green-600" : "text-yellow-600")}>
-                {Math.round(scan.coverage_score * 100)}%
-              </span>
-              {" "}· {scan.scanned_paths} paths scanned
-            </p>
+            <div className="mt-5 max-w-md">
+              <div className="flex items-baseline justify-between">
+                <span className="heading text-[34px]">{pct}%</span>
+                <span className="text-[12.5px] text-ink-3">{plural(scan.scanned_paths, "place")} checked</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-raised">
+                <span ref={meter} className="block h-full origin-left rounded-full bg-honey" />
+              </div>
+              <p className="mt-1.5 text-[12.5px] text-ink-2">of the likely targets on this machine have a decoy</p>
+            </div>
           )}
         </div>
-        <button
-          onClick={() => refetch()}
-          disabled={isLoading}
-          className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-[hsl(var(--accent))] disabled:opacity-50"
-        >
-          <RefreshCw className={cn("h-4 w-4", isLoading && "animate-spin")} />
-          Rescan
-        </button>
+        <Button variant="secondary" busy={isFetching} onClick={() => refetch()} icon={<RotateCcw className="h-4 w-4" strokeWidth={1.75} />}>
+          Scan again
+        </Button>
       </div>
 
-      {isLoading && <div className="text-sm text-[hsl(var(--muted-foreground))]">Scanning filesystem…</div>}
-
-      {scan?.suggestions.length === 0 && (
-        <div className="rounded-lg border p-8 text-center text-[hsl(var(--muted-foreground))]">
-          <Shield className="mx-auto mb-2 h-8 w-8 text-green-500" />
-          Great coverage! No gaps found for detected tools.
-        </div>
-      )}
-
-      {scan && scan.suggestions.length > 0 && (
-        <div className="space-y-3">
-          {scan.suggestions.map((s, i) => (
-            <div key={i} className="flex items-start gap-4 rounded-lg border p-4">
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-sm">{s.spec.display_name ?? s.kind}</span>
-                  <ConfidenceBadge value={s.confidence} />
-                </div>
-                <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{s.reason}</p>
-                <p className="mt-1 font-mono text-xs text-[hsl(var(--muted-foreground))]">{s.suggested_path}</p>
-              </div>
-              <button
-                onClick={() => deployMutation.mutate(s.spec)}
-                disabled={deployMutation.isPending}
-                className="shrink-0 flex items-center gap-1 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-              >
-                <Plus className="h-3 w-3" /> Deploy
-              </button>
-            </div>
+      {!scan ? (
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-16 w-full" />
           ))}
         </div>
-      )}
-
-      {deployMutation.isSuccess && (
-        <p className="text-sm text-green-600">Token deployed! Run rescan to refresh.</p>
+      ) : scan.suggestions.length === 0 ? (
+        <EmptyState title="No gaps found">
+          Every likely target for the tools on this machine already has a decoy. Scan again after installing new tools or starting new
+          projects.
+        </EmptyState>
+      ) : (
+        <ul ref={list} className="divide-y divide-line border-y border-line">
+          {scan.suggestions.map((s) => {
+            const def = kindDef(s.kind);
+            return (
+              <li key={s.suggested_path} data-flip-id={s.suggested_path} className="flex items-center gap-4 py-3.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-raised text-ink-2">
+                  <def.icon className="h-4 w-4" strokeWidth={1.75} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-2 text-ui">
+                    <span className="font-semibold">{s.spec.display_name ?? def.label}</span>
+                    <Tag tone={s.confidence >= 0.9 ? "circuit" : s.confidence >= 0.8 ? "honey" : "neutral"}>
+                      {s.confidence >= 0.9 ? "Strong fit" : s.confidence >= 0.8 ? "Good fit" : "Worth a try"}
+                    </Tag>
+                  </p>
+                  <p className="mt-0.5 text-[12.5px] text-ink-2">{s.reason}</p>
+                  <p className="mt-0.5 font-mono text-[11px] text-ink-3">{tildify(s.suggested_path)}</p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigate({ to: "/create", search: { kind: s.kind, path: tildify(s.suggested_path) } })}
+                >
+                  Customize
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  busy={deploying === s.suggested_path}
+                  disabled={deploying !== null && deploying !== s.suggested_path}
+                  onClick={() => deploy.mutate(s)}
+                  icon={<Plus className="h-3.5 w-3.5" strokeWidth={2.25} />}
+                >
+                  Deploy
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </div>
   );
 }
-
-function ConfidenceBadge({ value }: { value: number }) {
-  const label = value >= 0.9 ? "High" : value >= 0.75 ? "Medium" : "Low";
-  const cls = value >= 0.9 ? "bg-green-100 text-green-700" : value >= 0.75 ? "bg-yellow-100 text-yellow-700" : "bg-gray-100 text-gray-600";
-  return (
-    <span className={cn("rounded px-1.5 py-0.5 text-xs font-medium", cls)}>
-      {label} confidence
-    </span>
-  );
-}
-
-// ── Self-Healing ───────────────────────────────────────────────────────────
 
 function HealTab() {
-  const qc = useQueryClient();
-  const { data: settings } = useQuery({
-    queryKey: ["autonomous-settings"],
-    queryFn: AutonomousAPI.getSettings,
-  });
+  const { settings, save } = useAutonomousSettings();
 
-  const saveMutation = useMutation({
-    mutationFn: AutonomousAPI.setSettings,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["autonomous-settings"] }),
-  });
-
-  if (!settings) return <div className="text-[hsl(var(--muted-foreground))] text-sm">Loading…</div>;
+  if (!settings) return <Skeleton className="h-40 w-full max-w-xl" />;
 
   return (
-    <div className="max-w-md space-y-6">
-      <p className="text-sm text-[hsl(var(--muted-foreground))]">
-        When a token file is deleted or moved, ZHoneyPot will automatically recreate it after the
-        configured delay. This ensures your tripwires are always armed.
+    <div className="max-w-xl space-y-6">
+      <p className="text-ui text-ink-2">
+        An intruder who finds a decoy may delete it to cover their tracks. With self-healing on, ZHoneyPot writes a fresh copy at the
+        same path after a short wait, so the tripwire is armed again.
       </p>
-
-      <div className="rounded-lg border p-4 space-y-4">
-        <Toggle
-          label="Enable self-healing"
-          description="Recreate deleted or missing token files automatically"
+      <Panel className="px-5 py-1">
+        <Switch
+          label="Put deleted tokens back"
+          description="Checked every 30 seconds. Only tokens ZHoneyPot created are restored."
           checked={settings.self_heal_enabled}
-          onChange={(v) => saveMutation.mutate({ ...settings, self_heal_enabled: v })}
+          onChange={(v) => save({ self_heal_enabled: v })}
         />
-
-        {settings.self_heal_enabled && (
-          <div>
-            <label className="block text-sm font-medium mb-1">
-              Heal delay (seconds)
-            </label>
-            <input
-              type="number"
-              min={10}
-              max={3600}
-              defaultValue={settings.heal_delay_secs}
-              onBlur={(e) =>
-                saveMutation.mutate({
-                  ...settings,
-                  heal_delay_secs: parseInt(e.target.value) || 60,
-                })
-              }
-              className="rounded-md border px-3 py-2 text-sm w-32 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-            />
-            <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-              Wait this long before recreating — gives you time to investigate the deletion.
-            </p>
-          </div>
-        )}
-      </div>
-
-      {saveMutation.isSuccess && <p className="text-xs text-green-600">Saved.</p>}
+        <div className={cn("flex items-center justify-between gap-6 border-t border-line py-3", !settings.self_heal_enabled && "opacity-50")}>
+          <label htmlFor="heal-delay" className="min-w-0">
+            <span className="block text-ui font-medium">Wait before restoring</span>
+            <span className="block text-[12.5px] text-ink-2">Gives you time to look around first. Between 10 seconds and an hour.</span>
+          </label>
+          <NumberStepper
+            id="heal-delay"
+            ariaLabel="Seconds to wait before restoring"
+            value={settings.heal_delay_secs}
+            min={10}
+            max={3600}
+            step={10}
+            suffix="seconds"
+            disabled={!settings.self_heal_enabled}
+            onChange={(v) => save({ heal_delay_secs: v })}
+          />
+        </div>
+      </Panel>
     </div>
   );
 }
 
-// ── Auto-Response ──────────────────────────────────────────────────────────
+const EMPTY_RULE = { name: "", min_severity: "warn" as Severity, lock_file: false, kill_process: false, run_script: "", tokens: [] as string[] };
 
 function ResponseTab() {
   const qc = useQueryClient();
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState<Partial<AutoResponse>>({
-    name: "",
-    min_severity: "warn",
-    lock_file: false,
-    kill_process: false,
-    enabled: true,
-    token_filter: null,
-    run_script: null,
-    created_at: "",
-    id: "",
-  });
+  const { data: tokens = [] } = useTokens();
+  const { data: rules = [], isLoading } = useQuery({ queryKey: ["auto-responses"], queryFn: AutonomousAPI.listRules });
+  const [form, setForm] = useState<typeof EMPTY_RULE | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  useFlipList(list, rules.map((r) => r.id).join(","));
 
-  const { data: rules = [], isLoading } = useQuery({
-    queryKey: ["auto-responses"],
-    queryFn: AutonomousAPI.listRules,
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (r: AutoResponse) => AutonomousAPI.createRule(r),
-    onSuccess: () => {
+  const create = useMutation({
+    mutationFn: (f: typeof EMPTY_RULE) =>
+      AutonomousAPI.createRule({
+        id: "",
+        created_at: "",
+        enabled: true,
+        name: f.name.trim(),
+        min_severity: f.min_severity,
+        lock_file: f.lock_file,
+        kill_process: f.kill_process,
+        run_script: f.run_script.trim() || null,
+        token_filter: f.tokens.length ? f.tokens.join(",") : null,
+      } satisfies AutoResponse),
+    onSuccess: (r) => {
+      setForm(null);
       qc.invalidateQueries({ queryKey: ["auto-responses"] });
-      setShowForm(false);
+      toast.success(`Rule "${r.name}" is active`);
     },
+    onError: (e: Error) => toast.error("Couldn't create the rule", { description: e.message }),
   });
 
-  const deleteMutation = useMutation({
+  const remove = useMutation({
     mutationFn: AutonomousAPI.deleteRule,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["auto-responses"] }),
+    onSuccess: async (_, id) => {
+      await exitRow(list.current?.querySelector(`[data-flip-id="${id}"]`));
+      qc.invalidateQueries({ queryKey: ["auto-responses"] });
+    },
+    onError: (e: Error) => toast.error("Couldn't delete the rule", { description: e.message }),
   });
+
+  const hasAction = form && (form.lock_file || form.kill_process || form.run_script.trim());
+  const tokenNames = new Map(tokens.map((t) => [t.id, tokenName(t)]));
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between">
-        <p className="text-sm text-[hsl(var(--muted-foreground))] max-w-lg">
-          Define actions to execute automatically when a token is triggered.
-          Lock the file, terminate the accessing process, or run a custom script.
+    <div className="space-y-8">
+      <div className="flex items-start justify-between gap-8">
+        <p className="max-w-[64ch] text-ui text-ink-2">
+          Rules run the moment a real alert matches. Test alerts never trigger them.
         </p>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="shrink-0 flex items-center gap-2 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-white hover:opacity-90"
-        >
-          <Plus className="h-4 w-4" /> New Rule
-        </button>
-      </div>
-
-      {showForm && (
-        <div className="rounded-lg border p-4 space-y-3 bg-[hsl(var(--muted))]">
-          <h3 className="font-medium text-sm">New Auto-Response Rule</h3>
-          <input
-            placeholder="Rule name"
-            value={form.name}
-            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-          />
-          <div>
-            <label className="block text-xs font-medium mb-1">Minimum Severity</label>
-            <Select
-              value={form.min_severity}
-              onChange={(e) => setForm((f) => ({ ...f, min_severity: e.target.value as AutoResponse["min_severity"] }))}
-              className="w-48"
-            >
-              <option value="info">Info</option>
-              <option value="warn">Warn</option>
-              <option value="critical">Critical</option>
-            </Select>
-          </div>
-          <div className="flex gap-6">
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={!!form.lock_file} onChange={(e) => setForm((f) => ({ ...f, lock_file: e.target.checked }))} />
-              Lock file (chmod 000)
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={!!form.kill_process} onChange={(e) => setForm((f) => ({ ...f, kill_process: e.target.checked }))} />
-              Kill accessing process
-            </label>
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Run Script (optional)</label>
-            <input
-              placeholder="/path/to/script.sh"
-              value={form.run_script ?? ""}
-              onChange={(e) => setForm((f) => ({ ...f, run_script: e.target.value || null }))}
-              className="w-full rounded-md border px-3 py-2 text-sm font-mono focus:outline-none"
-            />
-            <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-              Env vars: ZHONEYPOT_ALERT_ID, ZHONEYPOT_SEVERITY, ZHONEYPOT_TOKEN_PATH
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={() => setShowForm(false)}
-              className="rounded-md border px-3 py-1.5 text-sm hover:bg-[hsl(var(--accent))]"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={() => createMutation.mutate(form as AutoResponse)}
-              disabled={!form.name || createMutation.isPending}
-              className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-white hover:opacity-90 disabled:opacity-50"
-            >
-              Create Rule
-            </button>
-          </div>
-        </div>
-      )}
-
-      {isLoading && <div className="text-sm text-[hsl(var(--muted-foreground))]">Loading…</div>}
-
-      {rules.length === 0 && !showForm && (
-        <div className="rounded-lg border p-8 text-center text-[hsl(var(--muted-foreground))] text-sm">
-          No auto-response rules configured. Rules execute instantly when a token is triggered.
-        </div>
-      )}
-
-      {rules.map((rule) => (
-        <div key={rule.id} className="flex items-center gap-3 rounded-lg border p-4">
-          <Zap className="h-4 w-4 text-yellow-500 shrink-0" />
-          <div className="flex-1">
-            <div className="font-medium text-sm">{rule.name}</div>
-            <div className="mt-0.5 flex flex-wrap gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-              <span>min: {rule.min_severity}</span>
-              {rule.lock_file && <span className="text-orange-600">lock file</span>}
-              {rule.kill_process && <span className="text-red-600">kill process</span>}
-              {rule.run_script && <span className="font-mono">{rule.run_script}</span>}
-            </div>
-          </div>
-          <button
-            onClick={() => deleteMutation.mutate(rule.id)}
-            className="rounded p-1 hover:bg-red-100 text-[hsl(var(--muted-foreground))] hover:text-red-600"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ── Anomaly Detection ──────────────────────────────────────────────────────
-
-function AnomalyTab() {
-  const { data: tokens = [] } = useQuery({
-    queryKey: TOKENS_KEY,
-    queryFn: TokensAPI.list,
-  });
-  const [selectedToken, setSelectedToken] = useState<string | null>(null);
-
-  const { data: baseline, isLoading: baselineLoading } = useQuery({
-    queryKey: ["baseline", selectedToken],
-    queryFn: () => AutonomousAPI.getBaseline(selectedToken!),
-    enabled: !!selectedToken,
-  });
-
-  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const selectedDef = tokens.find((t) => t.id === selectedToken);
-
-  return (
-    <div className="space-y-5">
-      {/* What this does */}
-      <div className="rounded-lg border-l-4 border-blue-400 bg-blue-50 dark:bg-blue-950 px-4 py-3 space-y-2">
-        <p className="text-sm font-semibold text-blue-800 dark:text-blue-200">How anomaly detection works</p>
-        <p className="text-sm text-blue-700 dark:text-blue-300">
-          ZHoneyPot records <em>when</em> each token is accessed (hour of day, day of week). After enough
-          history it builds a baseline — your normal access pattern. If a token is accessed at an unusual
-          time (e.g. 3am when it's normally only touched during business hours), the alert severity is
-          automatically escalated to <strong>Critical</strong>.
-        </p>
-        <p className="text-sm text-blue-700 dark:text-blue-300">
-          <strong>Nothing to configure</strong> — it activates automatically once a token has at least
-          5 recorded accesses. Select a token below to inspect its current baseline.
-        </p>
-      </div>
-
-      <div>
-        <label className="block text-sm font-medium mb-1">Inspect baseline for token</label>
-        <Select
-          value={selectedToken ?? ""}
-          onChange={(e) => setSelectedToken(e.target.value || null)}
-          className="w-full max-w-sm"
-        >
-          <option value="">— select a token —</option>
-          {tokens.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.display_name ?? t.kind} · {t.path}
-            </option>
-          ))}
-        </Select>
-        {tokens.length === 0 && (
-          <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">No tokens deployed yet.</p>
+        {!form && (
+          <Button variant="primary" onClick={() => setForm({ ...EMPTY_RULE })} icon={<Plus className="h-4 w-4" strokeWidth={2.25} />}>
+            New rule
+          </Button>
         )}
       </div>
 
-      {selectedToken && baselineLoading && (
-        <p className="text-sm text-[hsl(var(--muted-foreground))]">Loading baseline…</p>
+      {form && (
+        <Panel className="space-y-6 p-6">
+          <h3 className="heading text-[24px]">New rule</h3>
+          <Field label="Name" htmlFor="rule-name">
+            <input
+              id="rule-name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="Lock credentials on critical"
+              className="field"
+              autoFocus
+            />
+          </Field>
+
+          <div className="grid grid-cols-2 gap-6">
+            <div className="space-y-2">
+              <p className="text-ui font-medium">Runs for alerts at or above</p>
+              <Segmented<Severity>
+                label="Minimum severity"
+                value={form.min_severity}
+                onChange={(v) => setForm({ ...form, min_severity: v })}
+                options={[
+                  { value: "info", label: "Info" },
+                  { value: "warn", label: "Warn" },
+                  { value: "critical", label: "Critical" },
+                ]}
+              />
+            </div>
+            <div className="space-y-2">
+              <p className="text-ui font-medium">For tokens</p>
+              <div className="flex max-h-36 flex-col gap-2 overflow-y-auto pr-1">
+                <Checkbox
+                  checked={form.tokens.length === 0}
+                  onChange={() => setForm({ ...form, tokens: [] })}
+                  label="All tokens"
+                />
+                {tokens.map((t) => (
+                  <Checkbox
+                    key={t.id}
+                    checked={form.tokens.includes(t.id)}
+                    onChange={(on) =>
+                      setForm({ ...form, tokens: on ? [...form.tokens, t.id] : form.tokens.filter((x) => x !== t.id) })
+                    }
+                    label={<span className="text-ink-2">{tokenName(t)}</span>}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <p className="text-ui font-medium">Do this</p>
+            <Checkbox
+              checked={form.lock_file}
+              onChange={(v) => setForm({ ...form, lock_file: v })}
+              label="Lock the file"
+              description="Sets permissions to 000 so nothing else can read it."
+            />
+            <Checkbox
+              checked={form.kill_process}
+              onChange={(v) => setForm({ ...form, kill_process: v })}
+              label="Stop the process that touched it"
+              description="Sends SIGTERM. If you open a token yourself, your own editor or shell gets stopped too."
+            />
+            <Field
+              label="Run a command"
+              htmlFor="rule-script"
+              optional
+              hint="Runs with sh -c. ZHONEYPOT_ALERT_ID, ZHONEYPOT_SEVERITY and ZHONEYPOT_TOKEN_PATH are set."
+            >
+              <input
+                id="rule-script"
+                value={form.run_script}
+                onChange={(e) => setForm({ ...form, run_script: e.target.value })}
+                placeholder="~/bin/on-honeypot.sh"
+                spellCheck={false}
+                className="field font-mono text-[12px]"
+              />
+            </Field>
+          </div>
+
+          <div className="flex items-center gap-2 border-t border-line pt-5">
+            <Button variant="ghost" onClick={() => setForm(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" disabled={!form.name.trim() || !hasAction} busy={create.isPending} onClick={() => create.mutate(form)}>
+              Create rule
+            </Button>
+            {form.name.trim() && !hasAction && <span className="text-[12.5px] text-ink-3">Pick at least one action.</span>}
+          </div>
+        </Panel>
       )}
 
-      {selectedToken && !baselineLoading && !baseline && (
-        <div className="rounded-lg border border-dashed p-6 text-center space-y-2">
-          <p className="font-medium text-sm">No baseline yet for "{selectedDef?.display_name ?? selectedDef?.kind}"</p>
-          <p className="text-sm text-[hsl(var(--muted-foreground))]">
-            This token needs at least <strong>5 recorded accesses</strong> before anomaly detection
-            activates. Trigger the token a few times (use the Test button on Active Tokens) and
-            the baseline will appear here automatically.
-          </p>
-        </div>
-      )}
-
-      {baseline && (
-        <div className="space-y-4">
-          <div className="flex items-center gap-3 rounded-lg border p-3">
-            <div className="flex-1 text-sm">
-              <span className="font-medium">{baseline.total_accesses}</span>
-              <span className="text-[hsl(var(--muted-foreground))]"> total accesses recorded</span>
-            </div>
-            {baseline.total_accesses >= 5
-              ? <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">Anomaly detection active</span>
-              : <span className="rounded-full bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-700">Building baseline ({baseline.total_accesses}/5)</span>
-            }
-          </div>
-
-          <div className="rounded-lg border p-4">
-            <h3 className="mb-1 text-sm font-medium">Hour-of-Day Access Pattern</h3>
-            <p className="mb-3 text-xs text-[hsl(var(--muted-foreground))]">
-              Bars show how often this token was accessed at each hour. A tall bar = many accesses at that hour.
-              Accesses in flat/empty regions trigger anomaly escalation.
-            </p>
-            <div className="flex items-end gap-0.5 h-16">
-              {baseline.hour_histogram.map((v, h) => {
-                const max = Math.max(...baseline.hour_histogram, 1);
-                const height = Math.round((v / max) * 100);
-                return (
-                  <div key={h} className="flex-1" title={`${h}:00 — ${v} access${v !== 1 ? "es" : ""}`}>
-                    <div
-                      className="w-full rounded-t bg-[hsl(var(--primary))] opacity-80 min-h-[2px]"
-                      style={{ height: `${Math.max(height, v > 0 ? 4 : 0)}%` }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex justify-between mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-              <span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>11pm</span>
-            </div>
-          </div>
-
-          <div className="rounded-lg border p-4">
-            <h3 className="mb-1 text-sm font-medium">Day-of-Week Access Pattern</h3>
-            <p className="mb-3 text-xs text-[hsl(var(--muted-foreground))]">
-              Accesses on days with very few historical entries will be escalated.
-            </p>
-            <div className="flex items-end gap-1 h-12">
-              {baseline.day_histogram.map((v, d) => {
-                const max = Math.max(...baseline.day_histogram, 1);
-                const height = Math.round((v / max) * 100);
-                return (
-                  <div key={d} className="flex-1 flex flex-col items-center gap-1">
-                    <div
-                      className="w-full rounded-t bg-[hsl(var(--primary))] opacity-80 min-h-[2px]"
-                      style={{ height: `${Math.max(height, v > 0 ? 8 : 0)}%` }}
-                    />
-                    <span className="text-xs text-[hsl(var(--muted-foreground))]">{DAYS[d]}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+      {isLoading ? (
+        <Skeleton className="h-16 w-full" />
+      ) : rules.length === 0 && !form ? (
+        <EmptyState title="No rules yet">
+          Without rules ZHoneyPot only alerts. A rule can lock the decoy, stop the process that read it, or run your own script, for
+          example to cut the network or snapshot the machine.
+        </EmptyState>
+      ) : (
+        <ul ref={list} className="divide-y divide-line border-y border-line">
+          {rules.map((r) => {
+            const targets = r.token_filter?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
+            const actions = [r.lock_file && "lock the file", r.kill_process && "stop the process", r.run_script && "run a command"].filter(Boolean);
+            return (
+              <li key={r.id} data-flip-id={r.id} className="flex items-center gap-4 py-3.5">
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-2 text-ui">
+                    <span className="font-semibold">{r.name}</span>
+                    {!r.enabled && <Tag>Paused</Tag>}
+                  </p>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12.5px] text-ink-2">
+                    On <SeverityTag severity={r.min_severity} /> or higher for{" "}
+                    {targets.length === 0 ? "any token" : targets.map((id) => tokenNames.get(id) ?? "a removed token").join(", ")}:{" "}
+                    {actions.join(", ")}
+                  </p>
+                  {r.run_script && <p className="mt-0.5 font-mono text-[11px] text-ink-3">{r.run_script}</p>}
+                </div>
+                <Tooltip label="Delete rule">
+                  <Button
+                    size="icon"
+                    variant="quiet-danger"
+                    aria-label={`Delete rule ${r.name}`}
+                    busy={remove.isPending && remove.variables === r.id}
+                    onClick={() => remove.mutate(r.id)}
+                    icon={<Trash2 className="h-4 w-4" strokeWidth={1.75} />}
+                  />
+                </Tooltip>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </div>
   );
 }
 
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DAYS_LONG = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
 
-function Toggle({
-  label,
-  description,
-  checked,
-  onChange,
-}: {
-  label: string;
-  description?: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
+function AnomalyTab() {
+  const { settings, save } = useAutonomousSettings();
+  const { data: tokens = [] } = useTokens();
+  const [selected, setSelected] = useState<string>("");
+  const charts = useRef<HTMLDivElement>(null);
+  const tokenId = selected || tokens[0]?.id || "";
+
+  const { data: baseline, isFetching } = useQuery({
+    queryKey: ["baseline", tokenId],
+    queryFn: () => AutonomousAPI.getBaseline(tokenId),
+    enabled: !!tokenId,
+  });
+
+  useGSAP(
+    () => {
+      if (!charts.current || !baseline) return;
+      gsap.fromTo(
+        charts.current.querySelectorAll("[data-bar]"),
+        { scaleY: 0 },
+        { scaleY: 1, transformOrigin: "50% 100%", duration: 0.6, ease: "settle", stagger: { each: 0.015, from: "start" } },
+      );
+    },
+    { dependencies: [baseline?.token_id, baseline?.total_accesses], scope: charts },
+  );
+
+  const nowHour = new Date().getHours();
+  const nowDay = (new Date().getDay() + 6) % 7;
+
   return (
-    <div className="flex items-start justify-between gap-4">
-      <div>
-        <div className="text-sm font-medium">{label}</div>
-        {description && <div className="text-xs text-[hsl(var(--muted-foreground))]">{description}</div>}
+    <div className="space-y-8">
+      <div className="grid grid-cols-[minmax(0,1fr)_320px] gap-10">
+        <p className="max-w-[64ch] text-ui text-ink-2">
+          ZHoneyPot remembers when each token is usually touched. Once a token has five recorded accesses, anything at an hour or on a
+          day that makes up less than 5% of its history raises the alert one severity level. A read at 3 a.m. on a file only your
+          backup job opens at noon stands out.
+        </p>
+        {settings && (
+          <Panel className="self-start px-4">
+            <Switch
+              label="Raise severity for unusual times"
+              checked={settings.anomaly_detection_enabled}
+              onChange={(v) => save({ anomaly_detection_enabled: v })}
+            />
+          </Panel>
+        )}
       </div>
-      <button
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={`shrink-0 relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${checked ? "bg-[hsl(var(--primary))]" : "bg-[hsl(var(--muted))]"}`}
-      >
-        <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : "translate-x-1"}`} />
-      </button>
+
+      {tokens.length === 0 ? (
+        <Callout tone="info" title="No tokens to learn from yet.">
+          <Link to="/create" className="font-medium text-honey-text hover:underline">
+            Create a token
+          </Link>{" "}
+          and its access pattern will show up here.
+        </Callout>
+      ) : (
+        <Section
+          title="Access pattern"
+          aside={
+            <Select
+              ariaLabel="Token"
+              className="w-72"
+              value={tokenId || null}
+              onChange={setSelected}
+              options={tokens.map((t) => {
+                const Icon = kindDef(t.kind).icon;
+                return { value: t.id, label: tokenName(t), hint: tildify(t.path), icon: <Icon className="h-3.5 w-3.5" strokeWidth={1.75} /> };
+              })}
+            />
+          }
+        >
+          {!baseline && !isFetching ? (
+            <p className="rounded-md border border-dashed border-line-strong px-5 py-6 text-ui text-ink-2">
+              Nothing recorded for this token yet. Its pattern builds up from real accesses; test alerts don't count.
+            </p>
+          ) : baseline ? (
+            <div ref={charts} className="space-y-8">
+              <p className="text-ui text-ink-2">
+                <span className="font-semibold text-ink">{plural(baseline.total_accesses, "access", "accesses")}</span> recorded.{" "}
+                {baseline.total_accesses >= 5 ? (
+                  <span className="text-circuit-text">Unusual-time detection is active for this token.</span>
+                ) : (
+                  <span>{5 - baseline.total_accesses} more before unusual-time detection starts.</span>
+                )}
+              </p>
+              <Histogram values={baseline.hour_histogram} labels={(i) => (i % 6 === 0 ? `${String(i).padStart(2, "0")}:00` : "")} name={(i) => `${String(i).padStart(2, "0")}:00 to ${String((i + 1) % 24).padStart(2, "0")}:00`} current={nowHour} title="By hour of day" />
+              <Histogram values={baseline.day_histogram} labels={(i) => DAYS[i]} name={(i) => DAYS_LONG[i]} current={nowDay} title="By day of week" compact />
+            </div>
+          ) : (
+            <Skeleton className="h-48 w-full" />
+          )}
+        </Section>
+      )}
     </div>
+  );
+}
+
+function Histogram({
+  values,
+  labels,
+  current,
+  title,
+  compact,
+  name,
+}: {
+  values: number[];
+  labels: (i: number) => string;
+  current: number;
+  title: string;
+  compact?: boolean;
+  name: (i: number) => string;
+}) {
+  const [hover, setHover] = useState<number | null>(null);
+  const max = Math.max(1, ...values);
+  const total = values.reduce((a, b) => a + b, 0) || 1;
+  return (
+    <figure>
+      <figcaption className="mb-3 flex items-baseline justify-between gap-4 text-ui">
+        <span className="font-medium">{title}</span>
+        <span className="text-[12.5px] tabular-nums text-ink-2">
+          {hover !== null ? `${name(hover)}: ${plural(values[hover], "access", "accesses")}` : ""}
+        </span>
+      </figcaption>
+      <div className={cn("flex items-end gap-[3px]", compact ? "h-20 max-w-md" : "h-28")} onMouseLeave={() => setHover(null)}>
+        {values.map((v, i) => {
+          const rare = v / total < 0.05;
+          return (
+            <div key={i} className="flex h-full flex-1 cursor-default flex-col justify-end" onMouseEnter={() => setHover(i)}>
+              <div
+                data-bar
+                className={cn(
+                  "w-full rounded-t-[2px] transition-[filter] duration-100",
+                  v === 0 ? "h-px bg-line-strong" : rare ? "bg-ink-3" : "bg-honey",
+                  i === current && "outline outline-1 outline-offset-1 outline-ink-2",
+                  hover === i && "brightness-125",
+                )}
+                style={v > 0 ? { height: `${Math.max(4, (v / max) * 100)}%` } : undefined}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className={cn("mt-1.5 flex gap-[3px] text-[11px] tabular-nums text-ink-3", compact && "max-w-md")}>
+        {values.map((_, i) => (
+          <span key={i} className="flex-1 whitespace-nowrap">
+            {labels(i)}
+          </span>
+        ))}
+      </div>
+      <p className="mt-2 text-[12px] text-ink-3">Grey bars are rare enough that an access there counts as unusual. The outlined bar is now.</p>
+    </figure>
   );
 }

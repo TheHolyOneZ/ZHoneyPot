@@ -7,8 +7,7 @@ use super::GeneratedContent;
 const UPPERS_DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const BASE64_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-
-fn gen_access_key_id() -> String {
+pub(crate) fn gen_access_key_id() -> String {
     let mut rng = rand::thread_rng();
     let suffix: String = (0..16)
         .map(|_| UPPERS_DIGITS[rng.gen_range(0..UPPERS_DIGITS.len())] as char)
@@ -16,8 +15,7 @@ fn gen_access_key_id() -> String {
     format!("AKIA{}", suffix)
 }
 
-
-fn gen_secret_key() -> String {
+pub(crate) fn gen_secret_key() -> String {
     let mut rng = rand::thread_rng();
     (0..40)
         .map(|_| BASE64_CHARS[rng.gen_range(0..BASE64_CHARS.len())] as char)

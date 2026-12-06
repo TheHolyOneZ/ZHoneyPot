@@ -15,7 +15,6 @@ pub fn snapshot(pid: u32) -> Option<ProcessInfo> {
 fn snapshot_linux(pid: u32) -> Option<ProcessInfo> {
     use procfs::process::Process;
 
-
     let proc = Process::new(pid as i32).ok()?;
     let stat = proc.stat().ok()?;
     let cmdline = proc.cmdline().ok().map(|c| c.join(" "));
@@ -32,7 +31,6 @@ fn snapshot_linux(pid: u32) -> Option<ProcessInfo> {
     });
 
     let username = uid.and_then(|u| {
-
         std::fs::read_to_string("/etc/passwd").ok().and_then(|passwd| {
             passwd.lines().find_map(|line| {
                 let parts: Vec<&str> = line.split(':').collect();

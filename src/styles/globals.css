@@ -1,64 +1,268 @@
+@import "@fontsource-variable/big-shoulders/standard.css";
+@import "@fontsource-variable/hanken-grotesk/index.css";
+@import "@fontsource-variable/martian-mono/standard.css";
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
-    --radius: 0.5rem;
+@custom-variant dark (&:where(.dark, .dark *));
 
-    --honey: 38 92% 50%;
-    --honey-foreground: 0 0% 100%;
-  }
+:root {
+  --ground: #eef0ea;
+  --surface: #f8f9f5;
+  --raised: #e4e7df;
+  --sunken: #e7eae2;
+  --line: #d3d7cc;
+  --line-strong: #b8beb0;
+  --ink: #171a15;
+  --ink-2: #565e52;
+  --ink-3: #868d80;
 
-  .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 224.3 76.3% 48%;
-  }
+  --honey: #f0b43c;
+  --honey-ink: #1c1404;
+  --honey-text: #8a5a00;
+  --honey-wash: rgb(240 180 60 / 0.16);
+
+  --sting: #d93a3f;
+  --sting-text: #b3262c;
+  --sting-wash: rgb(217 58 63 / 0.1);
+
+  --circuit: #2f9e5d;
+  --circuit-text: #1d7a43;
+  --circuit-wash: rgb(47 158 93 / 0.12);
+
+  --steel: #4f7a8c;
+  --steel-wash: rgb(79 122 140 / 0.12);
+
+  --shadow-pop: 0 1px 0 rgb(23 26 21 / 0.04), 0 16px 40px -12px rgb(23 26 21 / 0.28);
+  color-scheme: light;
+}
+
+.dark {
+  --ground: #0f110e;
+  --surface: #161915;
+  --raised: #1f231d;
+  --sunken: #0b0d0a;
+  --line: #2a2f27;
+  --line-strong: #3b4237;
+  --ink: #eceae2;
+  --ink-2: #a2a99c;
+  --ink-3: #6c7367;
+
+  --honey: #f0b43c;
+  --honey-ink: #1c1404;
+  --honey-text: #f3c15d;
+  --honey-wash: rgb(240 180 60 / 0.12);
+
+  --sting: #f2555a;
+  --sting-text: #ff7a7e;
+  --sting-wash: rgb(242 85 90 / 0.12);
+
+  --circuit: #5bd38a;
+  --circuit-text: #7ddfa2;
+  --circuit-wash: rgb(91 211 138 / 0.1);
+
+  --steel: #8fb3c4;
+  --steel-wash: rgb(143 179 196 / 0.1);
+
+  --shadow-pop: 0 1px 0 rgb(0 0 0 / 0.3), 0 24px 60px -16px rgb(0 0 0 / 0.7);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-ground: var(--ground);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-honey: var(--honey);
+  --color-honey-ink: var(--honey-ink);
+  --color-honey-text: var(--honey-text);
+  --color-honey-wash: var(--honey-wash);
+  --color-sting: var(--sting);
+  --color-sting-text: var(--sting-text);
+  --color-sting-wash: var(--sting-wash);
+  --color-circuit: var(--circuit);
+  --color-circuit-text: var(--circuit-text);
+  --color-circuit-wash: var(--circuit-wash);
+  --color-steel: var(--steel);
+  --color-steel-wash: var(--steel-wash);
+
+  --font-display: "Big Shoulders Variable", "Hanken Grotesk Variable", sans-serif;
+  --font-sans: "Hanken Grotesk Variable", ui-sans-serif, sans-serif;
+  --font-mono: "Martian Mono Variable", ui-monospace, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+
+  --text-ui: 13px;
+  --text-ui--line-height: 1.45;
+
+  --shadow-pop: var(--shadow-pop);
+
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
   * {
-    border-color: hsl(var(--border));
+    border-color: var(--line);
   }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
   body {
-    background-color: hsl(var(--background));
-    color: hsl(var(--foreground));
+    margin: 0;
+    overflow: hidden;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  ::selection {
+    background: var(--honey);
+    color: var(--honey-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--honey);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  img,
+  a,
+  svg {
+    -webkit-user-drag: none;
+    user-select: none;
+  }
+
+  textarea {
+    resize: none;
+  }
+
+  input[type="number"] {
+    appearance: textfield;
+  }
+  input::-webkit-inner-spin-button,
+  input::-webkit-outer-spin-button,
+  input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 40px var(--sunken) inset;
+    -webkit-text-fill-color: var(--ink);
+  }
+
+  button:disabled {
+    cursor: default;
+  }
+
+  code,
+  kbd,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-stretch: 87.5%;
+    font-size: 0.86em;
+    letter-spacing: -0.01em;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--line);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--line-strong);
+  }
+}
+
+@layer components {
+  .display {
+    font-family: var(--font-display);
+    font-variation-settings: "opsz" 72;
+    letter-spacing: 0.005em;
+    line-height: 0.95;
+  }
+
+  .heading {
+    font-family: var(--font-display);
+    font-variation-settings: "opsz" 28;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    line-height: 1.05;
+  }
+
+  .chrome {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .field {
+    width: 100%;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line);
+    background: var(--sunken);
+    color: var(--ink);
+    padding: 0.5rem 0.75rem;
+    font-size: 13px;
+    transition-property: border-color, background-color, box-shadow;
+    transition-duration: 140ms;
+  }
+  .field::placeholder {
+    color: var(--ink-3);
+  }
+  .field:hover {
+    border-color: var(--line-strong);
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--honey);
+    box-shadow: 0 0 0 3px var(--honey-wash);
+  }
+  .field[aria-invalid="true"] {
+    border-color: var(--sting);
+  }
+
+  .hairline-table th {
+    font-weight: 500;
+    color: var(--ink-3);
+    text-align: left;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }

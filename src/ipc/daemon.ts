@@ -1,4 +1,4 @@
-import type { DaemonStatus, DeploymentTemplate } from "@/lib/types";
+import type { DaemonStatus, DeploymentTemplate, TemplateDeployResult } from "@/lib/types";
 import { invoke } from "./client";
 
 export const DaemonAPI = {
@@ -7,4 +7,5 @@ export const DaemonAPI = {
 
 export const TemplatesAPI = {
   list: () => invoke<DeploymentTemplate[]>("templates_list"),
+  deploy: (id: string) => invoke<TemplateDeployResult>("templates_deploy", { id }),
 };

@@ -1,0 +1,1 @@
+ALTER TABLE tokens ADD COLUMN created_dirs TEXT NOT NULL DEFAULT '[]';

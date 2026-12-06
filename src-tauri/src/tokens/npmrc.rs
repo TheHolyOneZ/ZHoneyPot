@@ -20,7 +20,6 @@ pub fn generate(spec: &TokenSpec) -> Result<GeneratedContent> {
     let registry = spec.metadata.get("registry")
         .and_then(|v| v.as_str()).unwrap_or("npm.pkg.github.com");
 
-
     let npm_token = format!("npm_{}", rand_b64url(36));
     let github_token = format!("ghp_{}", rand_b64url(36));
     let session_id = rand_hex(16);
@@ -40,6 +39,5 @@ pub fn generate(spec: &TokenSpec) -> Result<GeneratedContent> {
 }
 
 fn chrono_like_date() -> String {
-
     "2024-03-15T08:42:00Z".to_string()
 }

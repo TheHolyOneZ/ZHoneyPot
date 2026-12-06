@@ -1,232 +1,314 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Send } from "lucide-react";
+import { toast } from "sonner";
+import { applyTheme } from "@/App";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { PageHeader, Skeleton } from "@/components/ui/Page";
+import { Segmented } from "@/components/ui/Segmented";
+import { Switch } from "@/components/ui/Switch";
+import { keys, useSettings, useTokens } from "@/hooks/queries";
+import { RemovalDialog } from "@/components/RemovalDialog";
 import { SettingsAPI } from "@/ipc/settings";
-import { Select } from "@/components/ui/Select";
-import type { AppSettings } from "@/lib/types";
+import { clock, plural } from "@/lib/format";
+import { cn } from "@/lib/cn";
+import type { AppSettings, Theme } from "@/lib/types";
 
-
-function applyTheme(theme: AppSettings["theme"]) {
-  const root = document.documentElement;
-  if (theme === "dark") {
-    root.classList.add("dark");
-  } else if (theme === "light") {
-    root.classList.remove("dark");
-  } else {
-
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    root.classList.toggle("dark", prefersDark);
-  }
+function Group({ title, note, children, danger }: { title: string; note?: ReactNode; children: ReactNode; danger?: boolean }) {
+  return (
+    <section className="grid grid-cols-[220px_minmax(0,1fr)] gap-10 border-t border-line py-7 first:border-t-0 first:pt-0">
+      <div>
+        <h2 className={cn("heading text-[22px]", danger && "text-sting-text")}>{title}</h2>
+        {note && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">{note}</p>}
+      </div>
+      <div className="min-w-0 divide-y divide-line">{children}</div>
+    </section>
+  );
 }
 
 export function Settings() {
   const qc = useQueryClient();
-  const { data: settings, isLoading } = useQuery({
-    queryKey: ["settings"],
-    queryFn: SettingsAPI.get,
-  });
+  const { data: settings, isLoading } = useSettings();
 
-  const mutation = useMutation({
+  const save = useMutation({
     mutationFn: SettingsAPI.set,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
-  });
-
-  const resetMutation = useMutation({
-    mutationFn: SettingsAPI.reset,
-    onSuccess: () => {
-      qc.invalidateQueries();
-      setShowReset(false);
+    onMutate: async (next) => {
+      await qc.cancelQueries({ queryKey: keys.settings });
+      const prev = qc.getQueryData<AppSettings>(keys.settings);
+      qc.setQueryData(keys.settings, next);
+      return { prev };
     },
+    onError: (e: Error, _next, ctx) => {
+      if (ctx?.prev) {
+        qc.setQueryData(keys.settings, ctx.prev);
+        applyTheme(ctx.prev.theme);
+      }
+      toast.error("Setting not saved", { description: e.message });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.settings }),
   });
 
-  const [showReset, setShowReset] = useState(false);
+  if (isLoading || !settings) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-12 w-48" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
 
+  const set = (patch: (s: AppSettings) => AppSettings) => save.mutate(patch(settings));
 
-  useEffect(() => {
-    if (settings) applyTheme(settings.theme);
-  }, [settings?.theme]);
+  return (
+    <div>
+      <PageHeader title="Settings" lede="Changes save as you make them." />
 
+      <Group title="Notifications" note="How you hear about an alert when you aren't looking at this window.">
+        <Switch
+          label="Desktop notifications"
+          description="A system notification for every alert. Critical tokens use urgent notifications."
+          checked={settings.notifications.desktop_enabled}
+          onChange={(v) => set((s) => ({ ...s, notifications: { ...s.notifications, desktop_enabled: v } }))}
+        />
+        <Switch
+          label="Unreviewed count in the tray"
+          description="The tray icon's tooltip shows how many alerts still need a look."
+          checked={settings.notifications.tray_enabled}
+          onChange={(v) => set((s) => ({ ...s, notifications: { ...s.notifications, tray_enabled: v } }))}
+        />
+        <WebhookField
+          value={settings.notifications.webhook_url ?? ""}
+          onSave={(url) => set((s) => ({ ...s, notifications: { ...s.notifications, webhook_url: url || null } }))}
+        />
+      </Group>
 
-  useEffect(() => {
-    if (settings?.theme !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const handler = () => applyTheme("system");
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, [settings?.theme]);
+      <Group title="Background" note="Tokens are only watched while ZHoneyPot is running.">
+        <Switch
+          label="Start when you log in"
+          checked={settings.daemon.autostart}
+          onChange={(v) => set((s) => ({ ...s, daemon: { ...s.daemon, autostart: v } }))}
+        />
+        <Switch
+          label="Keep watching after closing the window"
+          description="Closing hides ZHoneyPot to the tray. Quit from the tray menu to stop it."
+          checked={settings.daemon.close_to_tray}
+          onChange={(v) => set((s) => ({ ...s, daemon: { ...s.daemon, close_to_tray: v } }))}
+        />
+        <Switch
+          label="Start hidden"
+          description="Open straight to the tray when launched at login."
+          checked={settings.daemon.start_minimized}
+          onChange={(v) => set((s) => ({ ...s, daemon: { ...s.daemon, start_minimized: v } }))}
+        />
+      </Group>
 
-  if (isLoading || !settings) return <div className="text-[hsl(var(--muted-foreground))]">Loading…</div>;
+      <Group title="Appearance">
+        <div className="flex items-center justify-between gap-6 py-3">
+          <span className="text-ui font-medium">Theme</span>
+          <Segmented<Theme>
+            label="Theme"
+            value={settings.theme}
+            onChange={(theme) => {
+              applyTheme(theme);
+              set((s) => ({ ...s, theme }));
+            }}
+            options={[
+              { value: "system", label: "System" },
+              { value: "light", label: "Light" },
+              { value: "dark", label: "Dark" },
+            ]}
+          />
+        </div>
+      </Group>
 
-  const save = (next: AppSettings) => {
-    if (next.theme !== settings.theme) applyTheme(next.theme);
-    mutation.mutate(next);
+      <Group
+        title="Privacy"
+        note="ZHoneyPot sends nothing anywhere unless you add a webhook. No telemetry, no update checks, no crash reports."
+      >
+        <Switch
+          label="Keep a network log"
+          description="Record every outgoing request: when, to which host, and whether it worked. The full webhook address is never stored."
+          checked={settings.network_audit_enabled}
+          onChange={(v) => set((s) => ({ ...s, network_audit_enabled: v }))}
+        />
+        <AuditLog />
+      </Group>
+
+      <ResetGroup />
+    </div>
+  );
+}
+
+function WebhookField({ value, onSave }: { value: string; onSave: (url: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  const [result, setResult] = useState<{ ok: boolean; detail: string } | null>(null);
+  const qc = useQueryClient();
+
+  useEffect(() => setDraft(value), [value]);
+
+  const test = useMutation({
+    mutationFn: () => SettingsAPI.testWebhook(draft),
+    onSuccess: (r) => {
+      setResult(r);
+      qc.invalidateQueries({ queryKey: ["network-audit"] });
+    },
+    onError: (e: Error) => setResult({ ok: false, detail: e.message }),
+  });
+
+  const commit = () => {
+    const next = draft.trim();
+    if (next !== value) onSave(next);
   };
 
   return (
-    <div className="max-w-lg space-y-6">
-      <h1 className="text-2xl font-bold">Settings</h1>
-
-      <section className="rounded-lg border p-4 space-y-4">
-        <h2 className="font-semibold">Notifications</h2>
-        <Toggle
-          label="Desktop notifications"
-          checked={settings.notifications.desktop_enabled}
-          onChange={(v) => save({ ...settings, notifications: { ...settings.notifications, desktop_enabled: v } })}
+    <div className="space-y-2 py-4">
+      <label htmlFor="webhook" className="block text-ui font-medium">
+        Webhook
+      </label>
+      <p className="text-[12.5px] text-ink-2">
+        Alerts are POSTed here as JSON. Discord and Slack webhook addresses get a formatted message instead.
+      </p>
+      <div className="flex gap-2">
+        <input
+          id="webhook"
+          type="url"
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setResult(null);
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && (e.currentTarget.blur(), commit())}
+          placeholder="https://discord.com/api/webhooks/…"
+          spellCheck={false}
+          className="field font-mono text-[12px]"
         />
-        <Toggle
-          label="Tray badge"
-          checked={settings.notifications.tray_enabled}
-          onChange={(v) => save({ ...settings, notifications: { ...settings.notifications, tray_enabled: v } })}
-        />
-        <div>
-          <label className="block text-sm font-medium mb-1">Webhook URL</label>
-          <input
-            type="url"
-            defaultValue={settings.notifications.webhook_url ?? ""}
-            placeholder="https://your-server/hook"
-            onBlur={(e) => save({ ...settings, notifications: { ...settings.notifications, webhook_url: e.target.value || null } })}
-            className="w-full rounded-md border px-3 py-2 text-sm bg-[hsl(var(--background))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-          />
-        </div>
-      </section>
-
-      <section className="rounded-lg border p-4 space-y-4">
-        <h2 className="font-semibold">Callback Server</h2>
-        <p className="text-xs text-[hsl(var(--muted-foreground))]">
-          Optional self-hosted server that receives network-triggered alerts (e.g. DNS canaries).
-        </p>
-        <div>
-          <label className="block text-sm font-medium mb-1">Server URL</label>
-          <input
-            type="url"
-            defaultValue={settings.callback.server_url ?? ""}
-            placeholder="https://your-vps/callback"
-            onBlur={(e) => save({ ...settings, callback: { ...settings.callback, server_url: e.target.value || null } })}
-            className="w-full rounded-md border px-3 py-2 text-sm bg-[hsl(var(--background))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-          />
-        </div>
-      </section>
-
-      <section className="rounded-lg border p-4 space-y-4">
-        <h2 className="font-semibold">System Integration</h2>
-        <Toggle
-          label="Autostart on login"
-          description="Launch ZHoneyPot automatically when you log in so watchers are always running"
-          checked={settings.daemon.autostart}
-          onChange={(v) => save({ ...settings, daemon: { ...settings.daemon, autostart: v } })}
-        />
-        <Toggle
-          label="Close to tray"
-          description="Clicking × hides the window instead of quitting — watchers keep running in the background"
-          checked={settings.daemon.close_to_tray}
-          onChange={(v) => save({ ...settings, daemon: { ...settings.daemon, close_to_tray: v } })}
-        />
-        <Toggle
-          label="Start minimized"
-          description="When autostart launches ZHoneyPot on login, hide the window immediately (tray-only)"
-          checked={settings.daemon.start_minimized}
-          onChange={(v) => save({ ...settings, daemon: { ...settings.daemon, start_minimized: v } })}
-        />
-      </section>
-
-      <section className="rounded-lg border p-4 space-y-4">
-        <h2 className="font-semibold">Appearance</h2>
-        <div>
-          <label className="block text-sm font-medium mb-1">Theme</label>
-          <Select
-            value={settings.theme}
-            onChange={(e) => save({ ...settings, theme: e.target.value as AppSettings["theme"] })}
-            className="w-56"
-          >
-            <option value="system">System (follow OS)</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </Select>
-        </div>
-      </section>
-
-      <section className="rounded-lg border border-yellow-200 bg-yellow-50 dark:border-yellow-800 dark:bg-yellow-950 p-4 space-y-2">
-        <h2 className="font-semibold text-yellow-800 dark:text-yellow-200">Privacy</h2>
-        <p className="text-sm text-yellow-700 dark:text-yellow-300">
-          ZHoneyPot makes <strong>zero outbound network requests</strong> by default.
-          The only traffic is to your configured webhook or callback server URL above.
-          There is no telemetry, no auto-update check, and no crash reporting.
-        </p>
-        <Toggle
-          label="Network audit log"
-          checked={settings.network_audit_enabled}
-          onChange={(v) => save({ ...settings, network_audit_enabled: v })}
-        />
-      </section>
-
-      <section className="rounded-lg border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950 p-4 space-y-3">
-        <h2 className="font-semibold text-red-800 dark:text-red-200">Danger Zone</h2>
-        <p className="text-sm text-red-700 dark:text-red-300">
-          Reset wipes all tokens, alerts, rules, and settings from the database and removes all
-          deployed decoy files from disk. This cannot be undone.
-        </p>
-        <button
-          onClick={() => setShowReset(true)}
-          className="rounded-md border border-red-400 px-4 py-2 text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900 transition-colors"
+        <Button
+          variant="secondary"
+          busy={test.isPending}
+          disabled={!draft.trim()}
+          onClick={() => test.mutate()}
+          icon={<Send className="h-3.5 w-3.5" strokeWidth={2} />}
         >
-          Reset Everything…
-        </button>
-      </section>
-
-      {mutation.error && (
-        <p className="text-sm text-red-500">{(mutation.error as Error).message}</p>
-      )}
-      {mutation.isSuccess && (
-        <p className="text-sm text-green-600">Settings saved.</p>
-      )}
-
-      {showReset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-sm rounded-xl border bg-[hsl(var(--card))] p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-bold text-red-600">Reset Everything?</h3>
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              This will permanently delete all tokens, alerts, autonomous rules, and settings.
-              Decoy files on disk will be removed. There is no undo.
-            </p>
-            <div className="flex gap-3 justify-end">
-              <button
-                onClick={() => setShowReset(false)}
-                className="rounded-md border px-4 py-2 text-sm hover:bg-[hsl(var(--accent))]"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => resetMutation.mutate()}
-                disabled={resetMutation.isPending}
-                className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {resetMutation.isPending ? "Resetting…" : "Yes, reset everything"}
-              </button>
-            </div>
-            {resetMutation.error && (
-              <p className="text-sm text-red-500">{(resetMutation.error as Error).message}</p>
-            )}
-          </div>
-        </div>
+          Send test
+        </Button>
+      </div>
+      {result && (
+        <p className={cn("text-[12.5px]", result.ok ? "text-circuit-text" : "text-sting-text")}>
+          {result.ok ? `Delivered (${result.detail}).` : `Not delivered: ${result.detail}`}
+        </p>
       )}
     </div>
   );
 }
 
-function Toggle({ label, description, checked, onChange }: { label: string; description?: string; checked: boolean; onChange: (v: boolean) => void }) {
+function AuditLog() {
+  const { data: entries = [] } = useQuery({ queryKey: ["network-audit"], queryFn: () => SettingsAPI.audit(20) });
+  if (entries.length === 0) {
+    return <p className="py-4 text-[12.5px] text-ink-3">No outgoing requests recorded.</p>;
+  }
   return (
-    <label className="flex items-start justify-between gap-4 cursor-pointer">
-      <div className="flex-1 min-w-0">
-        <span className="text-sm font-medium">{label}</span>
-        {description && <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5">{description}</p>}
+    <div className="py-4">
+      <table className="hairline-table w-full text-ui">
+        <thead>
+          <tr className="border-b border-line">
+            <th className="py-1.5">When</th>
+            <th className="py-1.5">Host</th>
+            <th className="py-1.5">Why</th>
+            <th className="py-1.5 text-right">Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map((e) => (
+            <tr key={e.id} className="border-b border-line last:border-0">
+              <td className="py-1.5 text-[12.5px] tabular-nums text-ink-2">{clock(e.at)}</td>
+              <td className="py-1.5 font-mono text-[11.5px]">{e.destination}</td>
+              <td className="py-1.5 text-[12.5px] text-ink-2">{e.purpose}</td>
+              <td className={cn("py-1.5 text-right text-[12.5px]", e.success ? "text-circuit-text" : "text-sting-text")}>
+                {e.success ? `sent ${e.bytes_sent} B` : "failed"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ResetGroup() {
+  const qc = useQueryClient();
+  const { data: tokens = [] } = useTokens();
+  const [removing, setRemoving] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+
+  const reset = useMutation({
+    mutationFn: SettingsAPI.reset,
+    onSuccess: () => {
+      setOpen(false);
+      setTyped("");
+      qc.invalidateQueries();
+      toast.success("ZHoneyPot was reset", { description: "All tokens, alerts and settings are gone." });
+    },
+    onError: (e: Error) => toast.error("Reset failed", { description: e.message }),
+  });
+
+  return (
+    <Group title="Start over" danger note="Take back everything ZHoneyPot placed on this machine.">
+      <div className="flex items-center justify-between gap-6 py-3">
+        <div className="min-w-0">
+          <p className="text-ui font-medium">Remove all tokens</p>
+          <p className="text-[12.5px] text-ink-2">
+            {tokens.length === 0
+              ? "Nothing is deployed right now."
+              : `Deletes ${plural(tokens.length, "decoy", "decoys")} and the empty folders ZHoneyPot made for them. Settings and rules stay.`}
+          </p>
+        </div>
+        <Button variant="secondary" disabled={tokens.length === 0} onClick={() => setRemoving(true)}>
+          Remove all…
+        </Button>
       </div>
-      <button
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={`relative mt-0.5 shrink-0 inline-flex h-5 w-9 items-center rounded-full transition-colors ${checked ? "bg-[hsl(var(--primary))]" : "bg-[hsl(var(--muted))]"}`}
+      <RemovalDialog tokens={tokens} open={removing} onClose={() => setRemoving(false)} />
+      <div className="flex items-center justify-between gap-6 py-3">
+        <div className="min-w-0">
+          <p className="text-ui font-medium">Reset ZHoneyPot</p>
+          <p className="text-[12.5px] text-ink-2">Removes every token, then wipes all alerts, rules and settings. There is no undo.</p>
+        </div>
+        <Button variant="quiet-danger" className="border border-sting/40" onClick={() => setOpen(true)}>
+          Reset ZHoneyPot…
+        </Button>
+      </div>
+      <Dialog
+        open={open}
+        onClose={() => !reset.isPending && setOpen(false)}
+        tone="danger"
+        title="Reset everything?"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setOpen(false)} disabled={reset.isPending}>
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={typed.trim().toLowerCase() !== "reset"} busy={reset.isPending} onClick={() => reset.mutate()}>
+              Reset ZHoneyPot
+            </Button>
+          </>
+        }
       >
-        <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : "translate-x-1"}`} />
-      </button>
-    </label>
+        <p>
+          Every decoy file and repository ZHoneyPot created is deleted from disk, and every alert, auto-response rule and setting is
+          wiped. Type <strong className="text-ink">reset</strong> to confirm.
+        </p>
+        <input
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          className="field mt-3"
+          data-autofocus
+          aria-label="Type reset to confirm"
+          autoComplete="off"
+        />
+      </Dialog>
+    </Group>
   );
 }

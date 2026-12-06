@@ -1,275 +1,232 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import {
-  Check,
-  CheckCircle,
-  ChevronDown,
-  ChevronRight,
-  FlaskConical,
-  Loader2,
-  X,
-  XCircle,
-} from "lucide-react";
+import { ChevronRight, FlaskConical } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Callout, PageHeader } from "@/components/ui/Page";
+import { SELFTEST_PROGRESS } from "@/ipc/events";
 import { SelfTestAPI } from "@/ipc/selftest";
+import { gsap, useGSAP } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { TestResult } from "@/lib/types";
 
+const EXPECTED = 26;
 
-const ESTIMATED_TEST_COUNT = 26;
-
-const GROUP_ORDER = [
-  "Core DB",
-  "Token Generators",
-  "Disk I/O",
-  "File Watcher",
-  "Token DB",
-  "Alert Pipeline",
-  "Hash Chain",
-  "Anomaly Detection",
-  "Auto-Response",
-  "Self-Heal",
-  "Cleanup",
+const GROUPS: [string, string][] = [
+  ["Core DB", "The database answers and settings survive a round trip."],
+  ["Token Generators", "All nine file-based decoy types generate content in the right format."],
+  ["Disk I/O", "A token can be written and read back byte for byte."],
+  ["File Watcher", "Reading a canary file fires an inotify event within 1.5 s."],
+  ["Token DB", "A token record can be stored."],
+  ["Alert Pipeline", "An alert can be raised and read back."],
+  ["Hash Chain", "The alert is sealed into the chain and the chain still verifies."],
+  ["Anomaly Detection", "Access times are recorded into a baseline."],
+  ["Auto-Response", "Rules can be created, listed and deleted."],
+  ["Self-Heal", "A missing token can be queued for restoring."],
+  ["Cleanup", "Everything the test created is removed again."],
 ];
 
 export function SelfTest() {
-  const [streaming, setStreaming] = useState<TestResult[]>([]);
-  const [running, setRunning] = useState(false);
-  const [done, setDone] = useState(false);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const unlistenRef = useRef<(() => void) | null>(null);
+  const [results, setResults] = useState<TestResult[]>([]);
+  const [phase, setPhase] = useState<"idle" | "running" | "done">("idle");
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const unlisten = useRef<(() => void) | null>(null);
 
-  const mutation = useMutation({
+  const run = useMutation({
     mutationFn: SelfTestAPI.run,
-    onSuccess: () => {
-      setRunning(false);
-      setDone(true);
-    },
-    onError: () => {
-      setRunning(false);
-      setDone(true);
-    },
+    onSettled: () => setPhase("done"),
   });
 
   const start = async () => {
-
-    unlistenRef.current?.();
-    setStreaming([]);
-    setExpanded(new Set());
-    setDone(false);
-    setRunning(true);
-
-
-    const unlisten = await listen<TestResult>("selftest:progress", (event) => {
-      setStreaming((prev) => [...prev, event.payload]);
-
-      if (!event.payload.passed) {
-        setExpanded((prev) => new Set([...prev, event.payload.name]));
-      }
+    unlisten.current?.();
+    setResults([]);
+    setOpen(new Set());
+    setPhase("running");
+    unlisten.current = await listen<TestResult>(SELFTEST_PROGRESS, ({ payload }) => {
+      setResults((prev) => [...prev, payload]);
+      if (!payload.passed) setOpen((prev) => new Set(prev).add(payload.name));
     });
-    unlistenRef.current = unlisten;
-
-    mutation.mutate();
+    run.mutate();
   };
 
+  useEffect(() => () => unlisten.current?.(), []);
 
-  useEffect(() => () => { unlistenRef.current?.(); }, []);
-
-
-  const passed = streaming.filter((r) => r.passed).length;
-  const total = streaming.length;
-  const allPass = done && total > 0 && passed === total;
-  const totalMs = streaming.reduce((a, r) => a + r.duration_ms, 0);
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  const totalMs = results.reduce((a, r) => a + r.duration_ms, 0);
 
   return (
-    <div className="max-w-2xl space-y-6">
-      <div className="flex items-center gap-3">
-        <FlaskConical className="h-6 w-6 text-[hsl(var(--primary))]" />
-        <h1 className="text-2xl font-bold">Self-Test</h1>
-        <span className="rounded-full bg-purple-100 dark:bg-purple-900 px-2 py-0.5 text-xs font-medium text-purple-700 dark:text-purple-200">
-          QA Suite
-        </span>
-      </div>
+    <div>
+      <PageHeader
+        title="Self-test"
+        lede="Runs ZHoneyPot end to end against the live database using throwaway files in /tmp. Your tokens and alerts are left alone."
+      />
 
-
-      {!running && !done && (
-        <div className="rounded-lg border p-4 space-y-3 text-sm">
-          <p className="font-medium">What gets tested</p>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-[hsl(var(--muted-foreground))]">
-            {[
-              ["Core DB", "Connectivity + settings round-trip"],
-              ["All 9 token types", "Content generation + format checks"],
-              ["Disk I/O", "Write file + verify content hash"],
-              ["File Watcher", "Acts as offender — reads a canary file, checks inotify fires"],
-              ["Alert Pipeline", "Full trigger → DB insert → retrieval"],
-              ["Hash Chain", "Append + verify tamper-evident chain"],
-              ["Anomaly Detection", "Baseline creation after observe()"],
-              ["Auto-Response", "CRUD — create, list, delete rules"],
-              ["Self-Heal", "Enqueue missing token for healing"],
-              ["Cleanup", "All test data removed from DB + disk"],
-            ].map(([name, desc]) => (
-              <div key={name} className="contents">
-                <span className="font-medium text-[hsl(var(--foreground))]">{name}</span>
-                <span>{desc}</span>
-              </div>
-            ))}
-          </div>
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">
-            Tests run against the live database. All data is written to <code>/tmp</code> and cleaned up automatically. Your existing tokens and alerts are not modified.
-          </p>
+      <div className="grid grid-cols-[220px_minmax(0,1fr)] gap-12">
+        <div className="space-y-5">
+          <Ring done={results.length} passed={passed} phase={phase} />
+          <Button
+            variant="primary"
+            size="lg"
+            className="w-full justify-center"
+            busy={phase === "running"}
+            onClick={start}
+            icon={<FlaskConical className="h-4 w-4" strokeWidth={2} />}
+          >
+            {phase === "running" ? "Running" : phase === "done" ? "Run again" : "Run self-test"}
+          </Button>
+          {phase === "done" && (
+            <p className={cn("text-ui", failed === 0 ? "text-circuit-text" : "text-sting-text")}>
+              {failed === 0
+                ? `All ${results.length} checks passed in ${totalMs} ms.`
+                : `${failed} of ${results.length} checks failed. Open them for details.`}
+            </p>
+          )}
         </div>
-      )}
 
-
-      <div className="flex items-center gap-4 flex-wrap">
-        <button
-          onClick={start}
-          disabled={running}
-          className="flex items-center gap-2 rounded-md bg-[hsl(var(--primary))] px-5 py-2.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
-        >
-          {running
-            ? <><Loader2 className="h-4 w-4 animate-spin" /> Running ({total} / ~{ESTIMATED_TEST_COUNT})…</>
-            : <><FlaskConical className="h-4 w-4" /> {done ? "Run Again" : "Run All Tests"}</>
-          }
-        </button>
-
-        {done && (
-          <div className={cn("flex items-center gap-2 text-sm font-semibold", allPass ? "text-green-600" : "text-red-500")}>
-            {allPass
-              ? <><CheckCircle className="h-5 w-5" /> All {total} tests passed in {totalMs}ms</>
-              : <><XCircle className="h-5 w-5" /> {passed}/{total} passed · {total - passed} failed · {totalMs}ms</>
-            }
-          </div>
-        )}
-      </div>
-
-
-      {(running || done) && (
-        <div className="rounded-full bg-[hsl(var(--muted))] h-1.5 overflow-hidden">
-          <div
-            className={cn("h-full transition-all duration-300", allPass ? "bg-green-500" : done ? "bg-amber-500" : "bg-[hsl(var(--primary))]")}
-            style={{ width: `${Math.min((total / ESTIMATED_TEST_COUNT) * 100, 100)}%` }}
-          />
-        </div>
-      )}
-
-
-      {(running || done) && (
-        <div className="space-y-4">
-          {GROUP_ORDER.map((group) => {
-            const groupResults = streaming.filter((r) => r.group === group);
-            const isActiveGroup = running && groupResults.length > 0 &&
-              groupResults.length < getExpectedCount(group);
-
-            if (groupResults.length === 0 && !running) return null;
-
-            return (
-              <div key={group}>
-                <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                  {group}
-                </p>
-                <div className="space-y-1">
-                  {groupResults.map((r) => (
-                    <TestRow
-                      key={r.name}
-                      result={r}
-                      expanded={expanded.has(r.name)}
-                      onToggle={() => setExpanded((prev) => {
-                        const next = new Set(prev);
-                        next.has(r.name) ? next.delete(r.name) : next.add(r.name);
-                        return next;
-                      })}
-                    />
-                  ))}
-
-                  {(isActiveGroup || (running && groupResults.length === 0)) &&
-                    Array.from({ length: isActiveGroup ? 1 : getExpectedCount(group) }, (_, i) => (
-                      <SkeletonRow key={i} />
-                    ))
-                  }
+        <div className="min-w-0">
+          {run.error && (
+            <Callout tone="danger" title="The self-test stopped early." className="mb-6">
+              {run.error.message}
+            </Callout>
+          )}
+          {phase === "idle" ? (
+            <dl className="divide-y divide-line border-y border-line">
+              {GROUPS.map(([g, d]) => (
+                <div key={g} className="grid grid-cols-[160px_minmax(0,1fr)] gap-6 py-2.5 text-ui">
+                  <dt className="font-medium">{g}</dt>
+                  <dd className="text-ink-2">{d}</dd>
                 </div>
-              </div>
-            );
-          })}
-
-
-          {running && total < 5 && (
-            <div className="space-y-2 opacity-40">
-              {[2, 3, 4].map((n) => <SkeletonRow key={n} wide />)}
+              ))}
+            </dl>
+          ) : (
+            <div className="space-y-6">
+              {GROUPS.map(([g]) => {
+                const rows = results.filter((r) => r.group === g);
+                if (rows.length === 0) return null;
+                return (
+                  <section key={g}>
+                    <h3 className="mb-1 text-[12.5px] font-semibold text-ink-3">{g}</h3>
+                    <ul className="divide-y divide-line">
+                      {rows.map((r) => (
+                        <Row
+                          key={r.name}
+                          r={r}
+                          open={open.has(r.name)}
+                          onToggle={() =>
+                            setOpen((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(r.name)) next.delete(r.name);
+                              else next.add(r.name);
+                              return next;
+                            })
+                          }
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
             </div>
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
 
-function TestRow({ result, expanded, onToggle }: {
-  result: TestResult;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const hasDetail = result.detail || result.error;
+function Ring({ done, passed, phase }: { done: number; passed: number; phase: "idle" | "running" | "done" }) {
+  const arc = useRef<SVGCircleElement>(null);
+  const num = useRef<HTMLSpanElement>(null);
+  const counter = useRef({ v: 0 });
+  const failed = done - passed;
+  const target = phase === "done" ? done || EXPECTED : EXPECTED;
+
+  useGSAP(
+    () => {
+      if (!arc.current || !num.current) return;
+      const pct = Math.min(100, (done / target) * 100);
+      gsap.to(arc.current, { drawSVG: `0% ${pct}%`, duration: 0.45, ease: "settle", overwrite: "auto" });
+      gsap.to(counter.current, {
+        v: passed,
+        duration: 0.4,
+        ease: "power1.out",
+        snap: { v: 1 },
+        overwrite: "auto",
+        onUpdate: () => {
+          if (num.current) num.current.textContent = String(counter.current.v);
+        },
+      });
+    },
+    { dependencies: [done, passed, target] },
+  );
+
+  useGSAP(
+    () => {
+      if (phase === "done" && arc.current) {
+        gsap.fromTo(arc.current.parentElement, { scale: 1.06 }, { scale: 1, transformOrigin: "50% 50%", duration: 0.7, ease: "elastic.out(1, 0.4)" });
+      }
+    },
+    { dependencies: [phase] },
+  );
+
+  const stroke = phase === "done" ? (failed === 0 ? "var(--circuit)" : "var(--sting)") : "var(--honey)";
+
   return (
-    <div className={cn("rounded-lg border overflow-hidden", result.passed ? "border-green-200 dark:border-green-800" : "border-red-300 dark:border-red-800")}>
+    <div className="relative mx-auto h-[180px] w-[180px]">
+      <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90" aria-hidden>
+        <circle cx="50" cy="50" r="44" fill="none" stroke="var(--raised)" strokeWidth="5" />
+        <circle ref={arc} cx="50" cy="50" r="44" fill="none" stroke={stroke} strokeWidth="5" strokeLinecap="round" style={{ strokeDasharray: "0 999" }} />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span ref={num} className="display text-[54px] font-[800] tabular-nums">
+          0
+        </span>
+        <span className="text-[12px] text-ink-3">{phase === "idle" ? `of ${EXPECTED} checks` : `passed of ${target}`}</span>
+      </div>
+    </div>
+  );
+}
+
+function Row({ r, open, onToggle }: { r: TestResult; open: boolean; onToggle: () => void }) {
+  const ref = useRef<HTMLLIElement>(null);
+  const detail = useRef<HTMLDivElement>(null);
+  const hasDetail = !!(r.detail || r.error);
+
+  useGSAP(() => {
+    gsap.from(ref.current, { autoAlpha: 0, x: -8, duration: 0.3, ease: "settle" });
+  });
+
+  useGSAP(
+    () => {
+      if (!detail.current) return;
+      gsap.fromTo(detail.current, { height: 0, autoAlpha: 0 }, { height: "auto", autoAlpha: 1, duration: 0.28, ease: "settle" });
+    },
+    { dependencies: [open] },
+  );
+
+  return (
+    <li ref={ref}>
       <button
+        type="button"
         onClick={hasDetail ? onToggle : undefined}
-        className={cn(
-          "w-full flex items-center gap-3 px-3 py-2 text-left text-sm",
-          result.passed ? "bg-green-50 dark:bg-green-950/40" : "bg-red-50 dark:bg-red-950/40",
-          hasDetail && "cursor-pointer hover:brightness-95",
-        )}
+        aria-expanded={hasDetail ? open : undefined}
+        className={cn("flex w-full items-center gap-3 py-2 text-left text-ui", hasDetail && "hover:text-ink")}
       >
-        {result.passed
-          ? <CheckCircle className="h-4 w-4 shrink-0 text-green-600" />
-          : <XCircle className="h-4 w-4 shrink-0 text-red-500" />
-        }
-        <span className="flex-1 font-medium">{result.name}</span>
-        <span className="text-xs text-[hsl(var(--muted-foreground))] tabular-nums">{result.duration_ms}ms</span>
-        {hasDetail && (expanded
-          ? <ChevronDown className="h-3 w-3 text-[hsl(var(--muted-foreground))]" />
-          : <ChevronRight className="h-3 w-3 text-[hsl(var(--muted-foreground))]" />
+        <span className={cn("h-2 w-2 shrink-0 rounded-full", r.passed ? "bg-circuit" : "bg-sting")} />
+        <span className={cn("flex-1", !r.passed && "font-semibold text-sting-text")}>{r.name}</span>
+        <span className="text-[12px] tabular-nums text-ink-3">{r.duration_ms} ms</span>
+        {hasDetail && (
+          <ChevronRight className={cn("h-3.5 w-3.5 text-ink-3 transition-transform duration-200", open && "rotate-90")} strokeWidth={2} />
         )}
       </button>
-      {expanded && hasDetail && (
-        <div className={cn(
-          "border-t px-3 py-2 text-xs font-mono whitespace-pre-wrap break-all",
-          result.passed
-            ? "border-green-200 dark:border-green-800 text-green-700 dark:text-green-300"
-            : "border-red-200 dark:border-red-800 text-red-600 dark:text-red-400"
-        )}>
-          {result.detail && <span><Check className="inline h-3 w-3" /> {result.detail}</span>}
-          {result.error && <span><X className="inline h-3 w-3" /> {result.error}</span>}
+      {open && hasDetail && (
+        <div ref={detail} className="overflow-hidden">
+          <p className={cn("mb-2 ml-5 rounded-sm bg-sunken px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all", r.passed ? "text-ink-2" : "text-sting-text")}>
+            {r.error ?? r.detail}
+          </p>
         </div>
       )}
-    </div>
+    </li>
   );
-}
-
-function SkeletonRow({ wide }: { wide?: boolean }) {
-  return (
-    <div className="rounded-lg border border-[hsl(var(--border))] px-3 py-2 flex items-center gap-3 animate-pulse">
-      <div className="h-4 w-4 rounded-full bg-[hsl(var(--muted))] shrink-0" />
-      <div className={cn("h-3 rounded bg-[hsl(var(--muted))]", wide ? "w-48" : "w-36")} />
-      <div className="flex-1" />
-      <div className="h-3 w-8 rounded bg-[hsl(var(--muted))]" />
-    </div>
-  );
-}
-
-function getExpectedCount(group: string): number {
-  const counts: Record<string, number> = {
-    "Core DB": 2,
-    "Token Generators": 9,
-    "Disk I/O": 2,
-    "File Watcher": 1,
-    "Token DB": 1,
-    "Alert Pipeline": 2,
-    "Hash Chain": 2,
-    "Anomaly Detection": 2,
-    "Auto-Response": 3,
-    "Self-Heal": 1,
-    "Cleanup": 1,
-  };
-  return counts[group] ?? 2;
 }

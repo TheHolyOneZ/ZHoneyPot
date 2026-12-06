@@ -17,7 +17,6 @@ pub fn generate(spec: &TokenSpec) -> Result<GeneratedContent> {
     let private_pass = spec.metadata.get("private_password")
         .and_then(|v| v.as_str());
 
-
     let pypi_token = format!("pypi-{}", rand_b64(120));
     let private_password = private_pass.map(|s| s.to_string())
         .unwrap_or_else(|| rand_b64(24));

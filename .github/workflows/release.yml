@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["beta_v*", "v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  checks:
+    name: Type check and tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl wget file patchelf \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: checks
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check and build the interface
+        run: pnpm build
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+  linux:
+    name: Linux (deb, rpm and AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl wget file patchelf rpm libfuse2 \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: linux
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the packages
+        run: pnpm tauri build --bundles deb,rpm,appimage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+
+      - name: Show what was produced
+        run: |
+          ls -lh src-tauri/target/release/bundle/deb/*.deb \
+                 src-tauri/target/release/bundle/rpm/*.rpm \
+                 src-tauri/target/release/bundle/appimage/*.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+            src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Draft release
+    needs: [checks, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: version
+        run: echo "number=$(jq -r .version src-tauri/tauri.conf.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: out
+        run: |
+          find . -mindepth 2 -type f -exec mv -t . {} +
+          find . -mindepth 1 -type d -empty -delete
+          ls -l
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Release notes from the changelog
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          python3 - > "$RUNNER_TEMP/notes.md" <<'PY'
+          import os, re
+          version = os.environ["VERSION"]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          found = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          if not found:
+              raise SystemExit(f"CHANGELOG.md has no section for {version}")
+          body = found.group(1).strip()
+          print(re.sub(r"(?<!\n)\n(?!\n|- |#)[ \t]*", " ", body))
+          PY
+          cat >> "$RUNNER_TEMP/notes.md" <<'EOF'
+
+          ### Downloads
+
+          - The `.deb` is for Debian, Ubuntu and Mint: `sudo apt install ./zhoneypot_*.deb`
+          - The `.rpm` is for Fedora, openSUSE and RHEL: `sudo dnf install ./zhoneypot-*.rpm`
+          - The `.AppImage` runs on other distributions after `chmod +x`.
+
+          SHA256SUMS.txt lists the checksum of every file. The packages are not signed.
+          EOF
+          cat "$RUNNER_TEMP/notes.md"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('beta_v{0}', steps.version.outputs.number) }}
+          target_commitish: ${{ github.sha }}
+          name: ZHoneyPot ${{ steps.version.outputs.number }} Open Beta
+          draft: true
+          files: out/*
+          body_path: ${{ runner.temp }}/notes.md

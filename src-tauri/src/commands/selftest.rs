@@ -1,5 +1,3 @@
-
-
 use crate::alerts::chain;
 use crate::autonomous::{anomaly, responder};
 use crate::domain::alert::EventKind;
@@ -13,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Runtime};
 use ts_rs::TS;
 
 const SELFTEST_EVENT: &str = "selftest:progress";
@@ -53,10 +51,9 @@ macro_rules! emit {
 }
 
 #[tauri::command]
-pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<TestResult>, AppError> {
+pub async fn self_test_run<R: Runtime>(db: State<'_, Db>, app: AppHandle<R>) -> Result<Vec<TestResult>, AppError> {
     let pool = &*db;
     let mut all: Vec<TestResult> = Vec::new();
-
 
     {
         let g = "Core DB";
@@ -86,7 +83,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         });
         all.push(r);
     }
-
 
     {
         let g = "Token Generators";
@@ -132,7 +128,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         }
     }
 
-
     {
         let g = "Disk I/O";
         let spec = TokenSpec {
@@ -173,12 +168,10 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         all.push(r);
     }
 
-
     {
         let g = "File Watcher";
         all.push(emit!(app, test_watcher_detection(g).await));
     }
-
 
     let test_spec = TokenSpec {
         kind: TokenKind::Dotenv,
@@ -208,10 +201,8 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         }
     };
 
-
     {
         let g = "Alert Pipeline";
-
 
         let new_alert = alerts_repo::NewAlert {
             token_id: test_token.id.clone(),
@@ -238,7 +229,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
             }
         };
 
-
         let r = emit!(app, {
             let t = Instant::now();
             match alerts_repo::get(pool, &test_alert.id).await {
@@ -248,7 +238,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
             }
         });
         all.push(r);
-
 
         let chain_g = "Hash Chain";
 
@@ -273,7 +262,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         all.push(r);
     }
 
-
     {
         let g = "Anomaly Detection";
 
@@ -296,7 +284,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         });
         all.push(r);
     }
-
 
     {
         let g = "Auto-Response";
@@ -351,7 +338,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         }
     }
 
-
     {
         let g = "Self-Heal";
         let r = emit!(app, {
@@ -376,7 +362,6 @@ pub async fn self_test_run(db: State<'_, Db>, app: AppHandle) -> Result<Vec<Test
         all.push(r);
     }
 
-
     {
         let t = Instant::now();
         cleanup(pool, &test_token.id, TEMP_TOKEN_PATH).await;
@@ -392,11 +377,9 @@ async fn test_watcher_detection(group: &str) -> TestResult {
     let t = Instant::now();
     let test_file = TEMP_WATCHER_PATH;
 
-
     if std::fs::write(test_file, "canary_content").is_err() {
         return TestResult::fail("Watcher: detect file access", group, t.elapsed().as_millis() as u64, "Could not write temp file");
     }
-
 
     let (tx, rx) = std_mpsc::channel::<()>();
     let tx2 = tx.clone();
@@ -424,16 +407,12 @@ async fn test_watcher_detection(group: &str) -> TestResult {
             return;
         }
 
-
         std::thread::sleep(Duration::from_secs(3));
     });
 
-
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-
     let _ = std::fs::read_to_string(test_file);
-
 
     let detected = tokio::task::spawn_blocking(move || {
         rx.recv_timeout(Duration::from_millis(1500)).is_ok()

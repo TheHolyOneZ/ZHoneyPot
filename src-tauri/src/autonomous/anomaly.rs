@@ -1,14 +1,10 @@
-
-
 use crate::domain::autonomous::AnomalyFlags;
 use crate::storage::Db;
 use time::OffsetDateTime;
 
-
 pub async fn observe(db: &Db, token_id: &str, at: OffsetDateTime) -> AnomalyFlags {
     let hour = at.hour() as usize;
     let weekday = at.weekday().number_days_from_monday() as usize;
-
 
     let row: Option<(String, String, i64)> = sqlx::query_as(
         "SELECT hour_histogram, day_histogram, total_accesses FROM access_baseline WHERE token_id = ?"
@@ -29,7 +25,6 @@ pub async fn observe(db: &Db, token_id: &str, at: OffsetDateTime) -> AnomalyFlag
     };
 
     let anomaly = detect(&hours, &days, hour, weekday, total);
-
 
     if hours.len() == 24 { hours[hour] += 1; }
     if days.len() == 7 { days[weekday] += 1; }
@@ -64,7 +59,6 @@ fn detect(hours: &[u64], days: &[u64], hour: usize, weekday: usize, total: u64) 
     let hour_total: u64 = hours.iter().sum();
     let day_total: u64 = days.iter().sum();
 
-
     if hour_total > 0 {
         let hour_frac = hours.get(hour).copied().unwrap_or(0) as f64 / hour_total as f64;
         if hour_frac < 0.05 {
@@ -78,7 +72,6 @@ fn detect(hours: &[u64], days: &[u64], hour: usize, weekday: usize, total: u64) 
             };
         }
     }
-
 
     if day_total > 0 {
         let day_frac = days.get(weekday).copied().unwrap_or(0) as f64 / day_total as f64;

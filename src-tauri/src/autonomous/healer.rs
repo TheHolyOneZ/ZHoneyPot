@@ -1,5 +1,3 @@
-
-
 use crate::domain::token::TokenStatus;
 use crate::storage::{tokens_repo, Db};
 use crate::tokens;
@@ -11,20 +9,17 @@ pub async fn tick(db: &Db, heal_delay_secs: u64) {
     enqueue_missing(db, heal_delay_secs).await;
 }
 
-
 async fn enqueue_missing(db: &Db, delay_secs: u64) {
     let tokens = tokens_repo::list(db).await.unwrap_or_default();
     let now = OffsetDateTime::now_utc();
     let heal_after = now + time::Duration::seconds(delay_secs as i64);
 
     for token in tokens {
-        if !matches!(token.status, crate::domain::token::TokenStatus::Active) {
+        if matches!(token.status, TokenStatus::Disabled) {
             continue;
         }
         if !Path::new(&token.path).exists() {
-
             let _ = tokens_repo::set_status(db, &token.id, &TokenStatus::Missing).await;
-
 
             let _ = sqlx::query(
                 "INSERT OR IGNORE INTO heal_queue (token_id, queued_at, heal_after) VALUES (?, ?, ?)"
@@ -40,7 +35,6 @@ async fn enqueue_missing(db: &Db, delay_secs: u64) {
     }
 }
 
-
 async fn process_heal_queue(db: &Db) {
     let now = OffsetDateTime::now_utc();
 
@@ -54,9 +48,7 @@ async fn process_heal_queue(db: &Db) {
 
     for (row_id, token_id) in rows {
         if let Ok(token) = tokens_repo::get(db, &token_id).await {
-
             if Path::new(&token.path).exists() {
-
                 let _ = sqlx::query("DELETE FROM heal_queue WHERE id = ?")
                     .bind(row_id)
                     .execute(db)
@@ -74,19 +66,14 @@ async fn process_heal_queue(db: &Db) {
                 callback_url: token.callback_url.clone(),
             };
 
-            match tokens::generate(&spec) {
+            match tokens::deploy(&spec) {
                 Ok(gen) => {
-                    match tokens::write_to_disk(Path::new(&token.path), &gen.content, 0o600) {
-                        Ok(_) => {
-                            tracing::info!("Healed token {} at {}", token_id, token.path);
-                            let _ = tokens_repo::set_status(db, &token_id, &TokenStatus::Active).await;
-                        }
-                        Err(e) => tracing::warn!("Heal write failed for {token_id}: {e}"),
-                    }
+                    tracing::info!("Healed token {} at {}", token_id, token.path);
+                    let _ = tokens_repo::set_content_hash(db, &token_id, &gen.content_hash).await;
+                    let _ = tokens_repo::set_status(db, &token_id, &TokenStatus::Active).await;
                 }
-                Err(e) => tracing::warn!("Heal generate failed for {token_id}: {e}"),
+                Err(e) => tracing::warn!("Heal failed for {token_id}: {e}"),
             }
-
 
             let _ = sqlx::query("DELETE FROM heal_queue WHERE id = ?")
                 .bind(row_id)

@@ -4,13 +4,17 @@ use sqlx::SqlitePool;
 
 const GENESIS: &str = "GENESIS";
 
-fn canonical_json(alert: &Alert) -> Result<String> {
-    Ok(serde_json::to_string(alert)?)
+fn sealed_form(alert: &Alert) -> Alert {
+    Alert { acknowledged: false, ack_at: None, note: None, ..alert.clone() }
+}
+
+fn hash_json(prev_hash: &str, alert: &Alert) -> Result<String> {
+    let payload = format!("{}{}", prev_hash, serde_json::to_string(alert)?);
+    Ok(blake3::hash(payload.as_bytes()).to_hex().to_string())
 }
 
 fn compute_hash(prev_hash: &str, alert: &Alert) -> Result<String> {
-    let payload = format!("{}{}", prev_hash, canonical_json(alert)?);
-    Ok(blake3::hash(payload.as_bytes()).to_hex().to_string())
+    hash_json(prev_hash, &sealed_form(alert))
 }
 
 pub async fn append(pool: &SqlitePool, alert: &Alert) -> Result<()> {
@@ -38,7 +42,6 @@ pub struct VerifyResult {
     pub ok: bool,
     pub tampered_at_seq: Option<i64>,
 }
-
 
 pub async fn rebuild(pool: &SqlitePool) -> Result<usize> {
     sqlx::query("DELETE FROM alert_chain").execute(pool).await?;
@@ -76,11 +79,10 @@ pub async fn verify(pool: &SqlitePool) -> Result<VerifyResult> {
             return Ok(VerifyResult { ok: false, tampered_at_seq: Some(*seq) });
         }
 
-
         let alert = crate::storage::alerts_repo::get(pool, alert_id).await?;
-        let expected_hash = compute_hash(prev_hash, &alert)?;
+        let matches = &compute_hash(prev_hash, &alert)? == stored_hash || &hash_json(prev_hash, &alert)? == stored_hash;
 
-        if &expected_hash != stored_hash {
+        if !matches {
             return Ok(VerifyResult { ok: false, tampered_at_seq: Some(*seq) });
         }
 
