@@ -150,8 +150,8 @@ jobs:
 
           ### Downloads
 
-          - The `.deb` is for Debian, Ubuntu and Mint: `sudo apt install ./zhoneypot_*.deb`
-          - The `.rpm` is for Fedora, openSUSE and RHEL: `sudo dnf install ./zhoneypot-*.rpm`
+          - The `.deb` is for Debian, Ubuntu and Mint: `sudo apt install ./ZHoneyPot_*.deb`
+          - The `.rpm` is for Fedora, openSUSE and RHEL: `sudo dnf install ./ZHoneyPot-*.rpm`
           - The `.AppImage` runs on other distributions after `chmod +x`.
 
           SHA256SUMS.txt lists the checksum of every file. The packages are not signed.
